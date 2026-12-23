@@ -176,6 +176,21 @@ def status(cfg):
             and item.get("ack") == report["event"],
             node=True,
         )
+    for instance in cfg.get("modules", []):
+        if not e.needs_delivery(instance,rev):
+            continue
+        try:
+            ack = Path("/run/cube-delivery") / instance["id"]
+            version, run, serial = json.loads(ack.read_bytes())
+            ok = (
+                exact
+                and version == rev
+                and run == report.get("projection_run")
+                and 0 <= time.time() - ack.stat().st_mtime < 35
+            )
+        except (OSError, ValueError, TypeError):
+            version, ok = None, False
+        add(instance["title"], "offline", version, ok)
     for name in e.CALLBACKS:
         item = report.get("callbacks", {}).get(name, {})
         add(

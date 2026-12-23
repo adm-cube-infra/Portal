@@ -3,35 +3,44 @@
 set -euo pipefail
 umask 077
 test "$#" -eq 3
-python3 - "$@" <<'PY'
-import json,sys,ssl
+site=$(python3 - "$@" <<'PY'
+import json,sys,ssl,re
 from pathlib import Path
 from urllib.parse import urlsplit
 cfg=json.loads(Path(sys.argv[1]).read_bytes())
 if "targets" in cfg or len(cfg["push"])<40 or not cfg["clients"] or not cfg["site"] or not cfg["bind"] or not 1024<=cfg["port"]<=65535:
     raise ValueError("invalid receiver")
+if not re.fullmatch(r"(?:ai|overleaf|usage)[0-9a-f]{20}",cfg["site"]):
+    raise ValueError("invalid instance")
+if cfg["bind"]!="127.0.0.1" or len(cfg["clients"])!=1 or set(cfg["clients"])!={cfg["site"][:-20]}:
+    raise ValueError("use a dedicated loopback listener and a single service")
 if urlsplit(cfg["logout"]).scheme!="https":
     raise ValueError("HTTPS logout required")
 ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(*sys.argv[2:])
+print(cfg["site"])
 PY
-install -d -m700 /etc/cube-edge
-install -m600 "$1" /etc/cube-edge/config
-install -m600 "$2" /etc/cube-edge/cert
-install -m600 "$3" /etc/cube-edge/key
-install -m644 "$(dirname "$0")/replica.py" /usr/local/lib/cube-edge.py
-getent passwd cube-edge >/dev/null || useradd -r -M -s /usr/sbin/nologin cube-edge
-cat >/etc/systemd/system/cube-edge.service <<'UNIT'
+)
+unit="cube-edge-$site"
+user="ce-${site: -20}"
+dir="/etc/cube-edge/$site"
+install -d -m700 "$dir"
+install -m600 "$1" "$dir/config"
+install -m600 "$2" "$dir/cert"
+install -m600 "$3" "$dir/key"
+install -m644 "$(dirname "$0")/replica.py" "/usr/local/lib/$unit.py"
+getent passwd "$user" >/dev/null || useradd -r -M -s /usr/sbin/nologin "$user"
+cat >"/etc/systemd/system/$unit.service" <<UNIT
 [Unit]
 After=network-online.target
 Wants=network-online.target
 [Service]
-ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-edge.py
-User=cube-edge
-StateDirectory=cube-edge
+ExecStart=/usr/bin/python3 -I /usr/local/lib/$unit.py
+User=$user
+StateDirectory=$unit
 StateDirectoryMode=0755
-LoadCredential=config:/etc/cube-edge/config
-LoadCredential=cert:/etc/cube-edge/cert
-LoadCredential=key:/etc/cube-edge/key
+LoadCredential=config:$dir/config
+LoadCredential=cert:$dir/cert
+LoadCredential=key:$dir/key
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
@@ -42,7 +51,7 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 UNIT
-chmod 644 /etc/systemd/system/cube-edge.service
+chmod 644 "/etc/systemd/system/$unit.service"
 systemctl daemon-reload
-systemctl enable cube-edge
-systemctl restart cube-edge
+systemctl enable "$unit"
+systemctl restart "$unit"

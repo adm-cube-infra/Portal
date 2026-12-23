@@ -24,6 +24,7 @@ for n in e.WATCH:
         print("unprovisioned watcher", n, flush=True)
 proofs = {}
 revision = 0
+projection_run = None
 management = "pending"
 web = "pending"
 callbacks_status = {}
@@ -78,6 +79,7 @@ def snapshot():
                 roles=projection,
                 nodes=status,
                 revision=revision,
+                projection_run=projection_run,
                 event=generation,
                 management=management,
                 web=web,
@@ -155,13 +157,12 @@ async def callbacks():
             await aio.gather(*(callback(k, v, version) for k, v in e.CALLBACKS.items()))
 
 
-async def replicated(version, run):
+async def replicated(version, run, instances):
     targets = Path("/etc/cube-policy/web-sites")
-    if not targets.exists():
-        return False
-    sites = targets.read_text().split()
+    sites = targets.read_text().split() if targets.exists() else []
+    sites.extend(i["id"] for i in instances)
     if not sites:
-        return False
+        return not e.WEB
     for _ in range(30):
         try:
             if all(
@@ -178,7 +179,10 @@ async def replicated(version, run):
 
 async def web_ready(version, receipt):
     payload = json.dumps(
-        {k: receipt[k] for k in ("web", "principals", "revision", "run")}
+        dict(
+            {k: receipt[k] for k in ("web", "principals", "revision", "run")},
+            instances=receipt.get("instances", []),
+        )
     ).encode()
     try:
         async with aio.timeout(5):
@@ -201,7 +205,7 @@ async def web_ready(version, receipt):
         return False
 
     try:
-        if not await replicated(version, receipt["run"]):
+        if not await replicated(version, receipt["run"], receipt.get("instances", [])):
             return False
         async with aio.timeout(4):
             reader, writer = await aio.open_unix_connection(
@@ -222,7 +226,7 @@ async def web_ready(version, receipt):
 
 
 async def project():
-    global proofs, generation, projection, revision, management, web
+    global proofs, generation, projection, revision, management, web, projection_run
     while True:
         await changed.wait()
         await aio.sleep(0.12)
@@ -253,6 +257,7 @@ async def project():
             changed.set()
             continue
         revision = version
+        projection_run = after["run"]
         projection = "ok"
         web = "ok" if await web_ready(version, after) else "failed"
         if web == "ok":

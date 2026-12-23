@@ -70,33 +70,21 @@ class ConfigTest(unittest.TestCase):
     def test_seed(self):
         self.render()
         apps = json.loads((self.target / "policy/applications.json").read_text())
-        self.assertEqual([x["id"] for x in apps if "host" in x], ["c1", "m"])
-        self.assertTrue(apps[0]["registered"])
+        self.assertEqual([x["id"] for x in apps], ["m", "iam"])
+        self.assertNotIn("nodes", self.data)
 
-    def test_seed_and_joined_nodes_share_one_catalog(self):
+    def test_compute_without_usage(self):
         import runpy
-
         self.render()
         root = self.target / "policy"
-        engine = runpy.run_path(str(root / "engine.py"))
-        self.assertEqual(engine["WATCH"], {})
-        seed = engine["SEEDS"]["c1"]
-        second = dict(
-            seed,
-            id="c2",
-            watch="2",
-            host="198.51.100.2",
-            dns="server2",
-            gid=31102,
-            usageGid=31122,
-            title="Compute 2",
-        )
+        seed = dict(id="c1",host="198.51.100.1",watch="1",gid=32050,dns="server1",title="Compute 1",registered=True)
+        second = dict(seed,id="c2",host="198.51.100.2",watch="2",gid=32100,dns="server2",title="Compute 2")
         (root / "registered.json").write_text(json.dumps([seed, second]))
         engine = runpy.run_path(str(root / "engine.py"))
         self.assertEqual(engine["WATCH"], {"1": "c1", "2": "c2"})
         for node in ("c1", "c2"):
             self.assertIn(node, engine["BINDINGS"])
-            self.assertIn("records-" + node, engine["BINDINGS"])
+            self.assertNotIn("records-" + node, engine["BINDINGS"])
             self.assertIn("full_" + node, engine["PROTECTED"])
             self.assertEqual(len(engine["COMPUTE"][node]["fields"]), 4)
         for bad in [dict(seed, host="198.51.100.4"), dict(seed, id="m")]:
@@ -111,20 +99,10 @@ class ConfigTest(unittest.TestCase):
             session_hours=5,
             tunnel_port=3222,
         )
-        self.assertEqual(list(self.data["nodes"]), ["c1"])
-        self.data["nodes"]["c2"] = dict(
-            self.data["nodes"]["c1"],
-            dns="server2",
-            title="Compute 2",
-            gid=31102,
-            usageGid=31122,
-        )
-        for i in (1, 2):
-            self.data["nodes"]["c" + str(i)]["host"] = "198.51.100." + str(i)
         self.render()
         policy = self.target / "policy"
         apps = json.loads((policy / "applications.json").read_text())
-        self.assertIn("https://ai.campus.example.net/", str(apps))
+        self.assertEqual(len(apps),2)
         self.assertFalse((policy / "registered.json").exists())
         self.assertIn("127.0.0.1:3222", (policy / "node_cloud.py").read_text())
         self.assertIn('audience="new-portal"', (policy / "portal_oidc.py").read_text())

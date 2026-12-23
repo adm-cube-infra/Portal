@@ -138,8 +138,8 @@ async function loadProfile(subject, notice = "") {
             t,
             d.accounts?.[k] || (d.updated ? "尚未关联" : "暂时无法核对"),
           );
-      if (permitted("Cube Usage"))
-        accounts += '<div id="usage-mini">正在加载本人用量…</div>';
+      for (const ledger of d.ledgers || [])
+        accounts += '<div id="usage-mini-' + esc(ledger.id) + '">正在加载本人用量…</div>';
       if (accounts) html += block("关联账号与用量", accounts);
       if (hosts.length)
         html += block(
@@ -314,13 +314,14 @@ async function loadProfile(subject, notice = "") {
         alert(e.message);
       }
     };
-    if (own && $("#usage-mini")) {
-      const mini = $("#usage-mini");
+    if (own) await Promise.all((d.ledgers || []).map(async ledger => {
+      const mini = document.getElementById("usage-mini-" + ledger.id);
+      if (!mini) return;
       try {
-        const u = await request("usage");
+        const u = await request("usage", {instance: ledger.id});
         mini.innerHTML =
           rec(
-            "Cube Usage",
+            ledger.title,
             {
               ok: "已关联 · 近七天本人用量",
               no_nodes: "已登录台账，暂无可查看的计算节点",
@@ -340,9 +341,9 @@ async function loadProfile(subject, notice = "") {
                 .join("")
             : "");
       } catch {
-        mini.textContent = "台账暂时不可用，请稍后刷新。";
+        mini.textContent = ledger.title + " 暂时不可用，请稍后刷新。";
       }
-    }
+    }));
   } catch (e) {
     if (current()) {
       dest.textContent = e.message;

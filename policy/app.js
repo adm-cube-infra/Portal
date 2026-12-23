@@ -187,7 +187,7 @@ async function load(message = "") {
       node: new URLSearchParams(location.search).get("node"),
       personal: location.pathname === "/" && !new URLSearchParams(location.search).has("node"),
     });
-    $("#bindings-open").hidden = Boolean(state.personal || state.delegated);
+    $("#module-open").hidden = $("#bindings-open").hidden = Boolean(state.personal || state.delegated);
     if (state.personal) return personal();
     monitor();
     document.title = "角色与策略 · Cube ID";
@@ -719,7 +719,7 @@ const accountLabels = {
 function accountControls() {
   const users = kind === "users";
   $("#note-edit").hidden = !users || !canEditNote(id);
-  $("#nodes-open").hidden=state.delegated;
+  $("#module-open").hidden=state.delegated;$("#nodes-open").hidden=state.delegated;
   $("#owner-email").hidden=!users || !state.bindingOwner || !state.emailTargets[state.bindingOwner];
   $("#owner-email").onclick=()=>openAccount("email",state.bindingOwner);
   $("#my-note").hidden = !users || state.delegated || !canEditNote(state.actorId);
@@ -1015,8 +1015,8 @@ async function monitor() {
       r.stage===4?"查看回执":"正在复核";
     const labels={conditional:"有条件生效 · 继续清理",draining:"等待进程退出",ok:"已确认",pending:"等待确认",failed:"失败，重试中",offline:"离线"};
     $("#receipts").innerHTML=r.rows.map(x=>'<div><span>'+esc(x.title)+'</span><small>'+ (x.revision?'v'+esc(x.revision)+' · ':'')+labels[x.result]+'</small></div>').join("");
-    const actions={policy:"策略",create:"创建",email:"邮箱",enable:"启用",disable:"禁用",archive:"归档",restore:"恢复",maintain:"进入维护"};
-    $("#operations").innerHTML=(r.history||[]).slice(0,8).map(x=>'<div><span>'+esc(x.actor)+' · '+actions[x.action]+' '+esc(x.subject)+'</span><small>'+esc(x.id.slice(0,8))+' · '+(x.phase==="cancelled"?"已取消":x.phase!=="saved"?"处理中":"v"+x.revision+(x.revision<=r.effective?(x.confirmed && x.confirmed!==x.revision?" 随 v"+x.confirmed+" 生效":x.conditional?" 有条件生效":" 已生效"):" 同步中"))+'</small></div>').join("");
+    const actions={policy:"策略",create:"创建",email:"邮箱",enable:"启用",disable:"禁用",archive:"归档",restore:"恢复",maintain:"进入维护",publish:"开通外网",unpublish:"撤下外网",register:"登记应用",rename:"应用改名",remove:"移除应用"};
+    $("#operations").innerHTML=(r.history||[]).slice(0,8).map(x=>'<div><span>'+esc(x.actor)+' · '+(actions[x.action]||"配置变更")+' '+esc(x.subject)+'</span><small>'+esc(x.id.slice(0,8))+' · '+(x.phase==="cancelled"?"已取消":x.phase!=="saved"?"处理中":"v"+x.revision+(x.revision<=r.effective?(x.confirmed && x.confirmed!==x.revision?" 随 v"+x.confirmed+" 生效":x.conditional?" 有条件生效":" 已生效"):" 同步中"))+'</small></div>').join("");
     gate();
     if (wasBlocked && !blocked && edit && !simulation) simulate();
     if (blocked) delay=500;
@@ -1118,7 +1118,7 @@ async function nodes(data={op:"list"}) {
       $("#join-code").dataset.node=out.id;
       $("#nodes-register").reset();
     }
-    if(out.revision) submitted(out);
+    if(out.revision){submitted(out);monitor();}
     if(data.op!=="list")$("#node-error").textContent="";
     const {items,events,occupant,joinOps}=out.items?out:await request("nodes",{op:"list"});
     const current=items.find(x=>x.id===occupant);
@@ -1152,3 +1152,79 @@ $("#node-cards").onclick=e=>{
   const {node:id,epoch,op}=e.target.dataset;
   if(id&&confirm(nodeOps[op]+" · "+id+"？"+(op==="cancel"?"仅撤销 IAM 侧接入，目标机上的安装和文件会保留。":"")))nodes({op,id,epoch:Number(epoch)});
 };
+
+// Application instances are managed only from the superuser console.
+(() => {
+  const dialog = $("#module-dialog"), list=$("#module-list"), form=$("#module-add");
+  const types={ai:"Cube AI",overleaf:"Overleaf",usage:"Cube Usage",oidc:"OIDC",bmc:"BMC"};
+  const labels={ready:"待启用",active:"已启用",maintenance:"维护中",disabled:"已停用"};
+  const actions={enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"移除",credentials:"接入配置"};
+  let catalog, writing=false, timer;
+  const notice=msg=>$("#module-notice").textContent=msg;
+  function fields(){
+    const type=form.elements.kind.value;
+    for(const el of form.querySelectorAll("[data-for]")){
+      el.hidden=!el.dataset.for.split(" ").includes(type);
+      el.querySelectorAll("input").forEach(x=>x.disabled=el.hidden);
+    }
+  }
+  form.elements.kind.onchange=fields;
+  async function render(){
+    clearTimeout(timer);
+    if(!dialog.open || writing)return;
+    try {
+      catalog=await request("modules",{op:"list"});
+      if(!dialog.open)return;
+      const pending=catalog.busy||blocked;
+      notice(pending?"策略同步中 · 版本 "+catalog.revision:"已生效 · 版本 "+catalog.revision);
+      form.querySelector("button").disabled=pending;
+      list.innerHTML=catalog.items.map(item=>{
+        const opts={ready:["enable","remove"],active:["maintain","disable"],maintenance:["enable","disable"],disabled:["enable","remove"]}[item.phase];
+        return '<section><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p><small>'+esc(item.instance)+'</small><div class="module-buttons">'+[...(item.callback?["credentials"]:[]),"rename",...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
+      }).join("") || '<p>尚未接入业务应用</p>';
+      if(pending)timer=setTimeout(render,1600);
+    }catch(e){notice(e.message)}
+  }
+  async function write(data){
+    if(writing || blocked || !catalog || catalog.busy)return;
+    writing=true;form.inert=list.inert=true;
+    $("#module-config").hidden=true;
+    notice("正在提交…");
+    try{
+      const result=await request("modules",{...data,revision:catalog.revision},AbortSignal.timeout(50000));
+      if(data.op==="credentials"){
+        $("#module-config").textContent=JSON.stringify(result,null,2);
+        $("#module-config").hidden=false;
+        notice("仅在目标服务器保存此配置");
+        return;
+      }
+      if(data.op==="register"){form.reset();fields()}
+      submitted(result);monitor();
+      timer=setTimeout(render,350);
+    }catch(e){notice(e.message)}
+    finally{writing=false;form.inert=list.inert=false}
+  }
+  list.onclick=async e=>{
+    const btn=e.target.closest("[data-act]");if(!btn)return;
+    const {instance,act:op}=btn.dataset;
+    const item=catalog.items.find(x=>x.instance===instance);
+    if(op==="rename"){
+      const title=prompt("应用名称",item.title);
+      if(title)await write({op,instance,title});
+    }else if(op==="credentials"||confirm(actions[op]+"「"+item.title+"」？"))await write({op,instance});
+  };
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const data=new FormData(form);
+    write({op:"register",...Object.fromEntries(data),sources:data.getAll("sources")});
+  };
+  $("#module-open").onclick=()=>{
+    if(!discard())return;
+    $("#module-sources").innerHTML=state.apps.filter(x=>x.host&&x.id!=="m"&&!x.retired).map(x=>'<label><input type="checkbox" name="sources" value="'+esc(x.id)+'"> '+esc(x.title)+'</label>').join("");
+    form.querySelector("button").disabled=true;
+    dialog.showModal();fields();render();
+  };
+  $("#module-close").onclick=()=>dialog.close();
+  $("#module-compute").onclick=()=>{dialog.close();$("#nodes-open").click()};
+  dialog.onclose=()=>{clearTimeout(timer);$("#module-config").textContent="";$("#module-config").hidden=true};
+})();

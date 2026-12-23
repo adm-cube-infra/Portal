@@ -200,14 +200,19 @@ def handle(route, data, actor, get, config):
         )
     ):
         raise PermissionError
-    if route == "usage" and own and rights["usage"]["value"]:
-        conn = http.client.HTTPSConnection(os.getenv("CUBE_USAGE_HOST", "192.0.2.229"), timeout=10)
+    if route == "usage":
+        import modules
+        from urllib.parse import urlsplit
+
+        key = data.get("instance")
+        app = e.WEB.get(key) if isinstance(key, str) else None
+        if not (own and app and app.get("kind") == "usage"
+                and app.get("phase") == "active" and rights.get(key, {}).get("value")):
+            raise PermissionError
+        target = urlsplit(app["origin"])
+        conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=10)
         try:
-            token = (
-                (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "summary")
-                .read_text()
-                .strip()
-            )
+            token = modules.secret(app, "summary")
             conn.request(
                 "POST",
                 "/internal/personal-usage",
@@ -347,6 +352,11 @@ def handle(route, data, actor, get, config):
                 for k, v in e.display_rights(rights).items()
                 if (k in e.ACCESS and v["value"]) or (hosts and k in e.SAFETY)
             ]
+            response["ledgers"] = [
+                dict(id=k, title=a["title"]) for k, a in e.WEB.items()
+                if a.get("kind") == "usage" and a.get("phase") == "active"
+                and rights.get(k, {}).get("value")
+            ]
             response["history"] = [
                 dict(node=x["node"], **json.loads(x["detail"]))
                 for x in rows(
@@ -376,7 +386,10 @@ def lan_address(app):
     domain = os.getenv("CUBE_INTERNAL_DOMAIN")
     if not domain or app not in {*e.NODES, *e.WEB, "iam"}:
         return None
-    if app in e.NODES:
+    if e.BY_ID[app].get("origin"):
+        from urllib.parse import urlsplit
+        name=urlsplit(e.BY_ID[app]["origin"]).hostname
+    elif app in e.NODES:
         name = node_host(app, domain)
     else:
         name = (

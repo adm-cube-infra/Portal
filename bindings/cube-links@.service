@@ -10,6 +10,6 @@ StateDirectoryMode=0711
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/root/lab/ai/data
+ReadWritePaths=-/root/lab/ai/data
 PrivateTmp=yes
 RuntimeMaxSec=75

@@ -37,15 +37,6 @@ def shape(cfg, example, key="config"):
         return
     check(type(cfg) is type(example), key)
     if isinstance(cfg, dict):
-        if key == "config.nodes":
-            check(bool(cfg), "at least one compute node")
-            for name, node in cfg.items():
-                check(
-                    isinstance(name, str) and re.fullmatch(r"c[1-9][0-9]{0,2}", name),
-                    "node id",
-                )
-                shape(node, example["c1"], key + "." + name)
-            return
         check(cfg.keys() == example.keys(), key + " (missing or unknown fields)")
         for k, v in example.items():
             shape(cfg[k], v, key + "." + k)
@@ -180,33 +171,15 @@ def generate(cfg):
         "network and ports",
     )
     check(len(set(ports.values())) == len(ports), "duplicate application port")
-    addresses = {addr}
     catalog = json.loads((OUT / "policy/applications.json").read_text())
-    # The template carries only service definitions and example nodes.
-    catalog = [
-        dict(id=name, watch=name[1:], externalMode="separate", registered=True)
-        for name in sorted(cfg["nodes"], key=lambda k: int(k[1:]))
-    ] + [a for a in catalog if "host" not in a or a["id"] == "m"]
+    check({a["id"] for a in catalog} == {"iam","m"}, "core applications")
     gids = {31200}
     for app in catalog:
         key = app["id"]
-        if key == "m" or key in cfg["nodes"]:
-            node = cfg["management"] if key == "m" else cfg["nodes"][key]
-            check(
-                re.fullmatch("[a-z][a-z0-9-]{0,39}", node["dns"])
-                and node["title"].strip(),
-                "node",
-            )
-            if key != "m":
-                ip = ipaddress.IPv4Address(node["host"])
-                check(
-                    str(ip) not in addresses
-                    and ip in network
-                    and ip not in (network.network_address, network.broadcast_address),
-                    "node address",
-                )
-                addresses.add(str(ip))
-            app.update(node)
+        if key == "m":
+            node = cfg["management"]
+            check(re.fullmatch("[a-z][a-z0-9-]{0,39}", node["dns"]) and node["title"].strip(), "management")
+            app.update(node,host=addr)
         if key in ports:
             app["port"] = ports[key]
         if "host" in app:
@@ -223,7 +196,8 @@ def generate(cfg):
         len({a.get("dns", a["id"]) for a in catalog}) == len(catalog),
         "duplicate application name",
     )
-    edit("edge/install", {"9444": p["edge_port"]})
+    edit("policy/modules.py", {"9444": p["edge_port"]})
+    edit("edge/module.nginx", {"9444": p["edge_port"]})
     edit(
         "bindings/bridge.py",
         {'"root@" + host': f'"-p", "{p["ssh_port"]}", "root@" + host'},
@@ -299,7 +273,6 @@ def generate(cfg):
     )
     env.update(
         CUBE_PORTAL_DSN=p["dsn"],
-        CUBE_USAGE_HOST=domain(p["usage_host"] or addr),
         CUBE_SESSION_HOST=domain(p["session_host"] or addr),
     )
     envfile("domains.env", env)
@@ -352,7 +325,6 @@ def generate(cfg):
         "mail_key": "mail-key",
         "slo_token": "slo-console",
         "ldap_password": "reader",
-        "usage_summary": "iam-summary",
     }.items():
         filename = cfg["credentials"][key + "_file"]
         if filename:

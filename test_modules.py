@@ -1,0 +1,204 @@
+from pathlib import Path
+import unittest, sys, json, importlib.util, random
+
+sys.path.insert(0, str(Path(__file__).parent / "policy"))
+import engine as e, modules
+
+
+class Instances(unittest.TestCase):
+    def setUp(self):
+        self.base = e.BASE
+        e.BASE = [a for a in self.base if a["id"] in ("m", "iam")]
+        e._loaded = None
+        e.load_instances({})
+        self.cfg = dict(
+            revision=0,
+            defaults=e.DEFAULTS,
+            modes=e.DEFAULT_MODES,
+            force={},
+            approved={},
+            users={},
+            roles={},
+        )
+        self.person = dict(uuid="test", is_active=True, posix=True, provisioned=True)
+
+    def tearDown(self):
+        e.BASE = self.base
+        e._loaded = None
+        e.load_instances({})
+
+    def change(self, op, **args):
+        self.cfg, row = modules.plan(
+            self.cfg, dict(op=op, revision=self.cfg["revision"], **args), e
+        )
+        e.load_instances(self.cfg)
+        return row
+
+    def new(self, kind, name):
+        origin = "https://" + name + ".example.edu"
+        return self.change(
+            "register", title=name, origin=origin, kind=kind, redirect=origin + "/login"
+        )
+
+    def test_usage_summary_credentials(self):
+        import os
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as d, patch.dict(os.environ, CREDENTIALS_DIRECTORY=d):
+            (Path(d) / "modules").write_bytes(os.urandom(32))
+            first = self.new("usage", "research")
+            second = self.new("usage", "teaching")
+            token = modules.credentials(first)["summary_token"]
+            self.assertEqual(token, modules.secret(first, "summary"))
+            self.assertNotEqual(token, modules.credentials(second)["summary_token"])
+            self.assertNotEqual(token, modules.credentials(first)["client_secret"])
+            self.assertNotIn("summary_token", modules.credentials(self.new("ai", "ai")))
+
+    def test_zero(self):
+        self.assertFalse(e.COMPUTE or e.WEB or e.CALLBACKS)
+        e.memberships(e.display_rights(e.evaluate(self.cfg, self.person)))
+
+    def test_lifecycle(self):
+        for k in modules.TYPES:
+            a = self.new(k, k)
+            self.cfg["users"]["test"] = dict(rules={a["id"]: True})
+            for op, expected in (
+                ("enable", True),
+                ("maintain", False),
+                ("enable", True),
+                ("disable", False),
+                ("remove", False),
+            ):
+                self.change(op, instance=a["instance"])
+                self.assertIs(
+                    e.evaluate(self.cfg, self.person)[a["id"]]["value"], expected
+                )
+            b = self.new(k, k)
+            self.assertNotEqual(a["id"], b["id"])
+            self.change("enable", instance=b["instance"])
+            self.assertFalse(e.evaluate(self.cfg, self.person)[b["id"]]["value"])
+
+    def test_deny(self):
+        for bad in (
+            "http://localhost",
+            "https://a:pw@b",
+            "https://bad/?query",
+            "https://a/path",
+            "https://bad#",
+            "javascript:1",
+        ):
+            with self.assertRaises(ValueError):
+                self.change("register", kind="ai", title="a", origin=bad)
+        with self.assertRaises(ValueError):
+            modules.plan(self.cfg, dict(revision=-1), e)
+
+    def test_matrix(self):
+        rng = random.Random(87)
+        kinds = list(modules.TYPES) * 3
+        rng.shuffle(kinds)
+        apps = [self.new(k, "service" + str(i)) for i, k in enumerate(kinds)]
+        for a in apps:
+            self.change("enable", instance=a["instance"])
+        for i in range(1000):
+            rules = {a["id"]: rng.choice([False, True]) for a in apps}
+            self.cfg["users"]["test"] = dict(rules=rules)
+            result = e.evaluate(self.cfg, self.person)
+            self.assertEqual({k: result[k]["value"] for k in rules}, rules)
+            self.assertFalse(any(result[k]["value"] for k in e.EXTERNAL.values()))
+
+    def test_separate_snapshot(self):
+        spec = importlib.util.spec_from_file_location(
+            "edge", Path(__file__).parent / "edge/replica.py"
+        )
+        edge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(edge)
+        a = self.new("ai", "one")
+        b = self.new("ai", "two")
+        a = self.change("enable", instance=a["instance"])
+        results = {a["id"]: True, b["id"] + "_root": True, "iam": True}
+        snap = edge.instance_snapshot(
+            a,
+            dict(web={"u": results}, revision=2, run=23),
+            {"s": ["u", 9], "other": ["v", 9]},
+        )
+        self.assertEqual(set(snap["sessions"]), {"s"})
+        self.assertFalse(snap["web"]["u"]["ai_root"])
+        self.assertNotIn(b["id"], json.dumps(snap))
+
+    def test_public_instance(self):
+        a = self.change(
+            "register",
+            title="Alpha",
+            kind="ai",
+            origin="https://a.example.edu",
+            publicOrigin="https://a.out.example.edu",
+        )
+        self.assertEqual(a["publicCallback"], "https://a.out.example.edu/oauth/oidc")
+        self.assertNotIn(a["externalGroup"], e.LOCAL_GROUPS)
+        self.change("enable", instance=a["instance"])
+        self.cfg["users"]["test"] = dict(rules={a["id"]: True})
+        self.assertIn(
+            a["externalGroup"], e.memberships(e.evaluate(self.cfg, self.person))
+        )
+        with self.assertRaises(ValueError):
+            self.new("usage", "a.out")
+
+    def test_usage_scope(self):
+        e.BASE = e.BASE + [
+            dict(
+                id="c1",
+                host="192.0.2.10",
+                watch="1",
+                gid=32050,
+                dns="foo",
+                title="Node",
+                registered=True,
+            )
+        ]
+        e._loaded = None
+        e.load_instances(self.cfg)
+        a = self.change(
+            "register",
+            kind="usage",
+            title="Report",
+            origin="https://report.example.edu",
+            sources=["c1"],
+        )
+        self.assertEqual(e.USAGE_SCOPES[a["id"]]["c1"], a["id"] + "_admin_c1")
+
+    def test_preflight_rejects_other_instance(self):
+        from unittest.mock import patch
+
+        a = self.new("ai", "one")
+        with (
+            patch("modules.secret", return_value="x" * 64),
+            patch("http.client.HTTPSConnection") as https,
+        ):
+            response = https.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b"0" * 64
+            with self.assertRaises(ValueError):
+                modules.preflight(a)
+            self.assertTrue(https.return_value.close.called)
+            self.assertEqual(self.cfg["modules"][0]["phase"], "ready")
+
+    def test_final_denial(self):
+        a = self.new("ai", "alpha")
+        for op in ("enable", "maintain", "enable", "disable"):
+            a = self.change(op, instance=a["instance"])
+            revision = self.cfg["revision"]
+            self.assertTrue(e.needs_delivery(a, revision))
+            self.assertEqual(e.needs_delivery(a, revision + 1), op == "enable")
+
+    def test_revocation_persists(self):
+        spec = importlib.util.spec_from_file_location(
+            "edge", Path(__file__).parent / "edge/replica.py"
+        )
+        edge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(edge)
+        enabled = {"web": {"managed": {"ai": True}, "second": {"ai": True}}}
+        denied = {"web": {"managed": {"ai": False}, "second": {"ai": True}}}
+        cutoff = edge.revoked_tokens(enabled, denied, {}, 42)
+        self.assertEqual(cutoff, {"managed": 42})
+        self.assertEqual(edge.revoked_tokens(denied, enabled, cutoff, 65), cutoff)

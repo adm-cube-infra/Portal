@@ -21,6 +21,17 @@ if data.get("action") == "sync-native":
             if uid != e.OWNER and e.root_grants(cfg, uid)["iam_root"]["value"]
         ],
     )
+elif data.get("action") == "retired-modules":
+    # Only persisted tombstones can trigger directory removal.
+    cfg = e.read()
+    data = {
+        "action": "retired-modules",
+        "items": [
+            {k: app[k] for k in ("id", "group", "instance")}
+            for app in cfg.get("modules", [])
+            if app["phase"] == "removed" and app.get("callback")
+        ],
+    }
 elif data.get("action") == "sync-external":
     cfg = e.read()
     if cfg["revision"] != data["revision"] or set(data["members"]) != set(

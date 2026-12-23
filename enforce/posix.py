@@ -51,6 +51,20 @@ targets = cfg["groups"]
 for name, key in targets.items():
     assert graph[key]["name"] == name and not graph[key]["is_superuser"]
 cfg_policy = engine.read()
+for instance in cfg_policy.get("modules", []):
+    names = ([instance["group"]] if instance.get("callback") else []) + (
+        [instance["externalGroup"]] if instance.get("published") else []
+    )
+    for name in names:
+        group = next(g for g in graph.values() if g["name"] == name)
+        if (
+            group["is_superuser"]
+            or group["attributes"].get("CUBE_INSTANCE") != instance["instance"]
+            or group.get("roles")
+            or group.get("parents")
+        ):
+            raise ValueError("unsafe instance binding")
+        targets[group["name"]] = group["pk"]
 assert set(targets) == set(engine.MANAGED) - engine.LOCAL_GROUPS
 for u in records("users"):
     if not engine.pinned(u) and not engine.managed_user(u):
@@ -100,6 +114,14 @@ tmp.write_text(
         dict(
             revision=cfg_policy["revision"],
             run=run,
+            instances=[
+                {
+                    k: a[k]
+                    for k in ("id", "instance", "kind", "receiver", "phase", "origin")
+                }
+                for a in cfg_policy.get("modules", [])
+                if engine.needs_delivery(a,cfg_policy["revision"])
+            ],
             web=web,
             principals=principals,
             proofs=nodeproof.publish(cfg_policy, rows, engine.NODES, engine.GIDS, run),

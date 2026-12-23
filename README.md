@@ -38,16 +38,18 @@ python3 -m unittest test_config
 
 ### 门户部署
 
-- `site` 管理双域名，`host_suffix` 可为空。配置 `nodes` 中的初始节点、服务端口和 `portal.enrollment_network`。在门户登记的节点由数据库和运行时的 `registered.json` 管理，升级时保留该文件。
+- `site` 管理双域名，`host_suffix` 可为空。配置 `management`、服务端口和 `portal.enrollment_network`。在门户登记的节点由数据库和运行时的 `registered.json` 管理，升级时保留该文件。
 - 将 `domains.env` 和已生成的 `native-admin.json` 放到管理节点的 `/etc/cube-policy/`。按生成的 systemd 单元部署 `policy/`、`push/`、`edge/`、`bindings/` 和 `enforce/`。应用目录随代码生成。后台已有的角色、绑定和用户数据继续由数据库管理。
-- `credentials/` 下的 portal、config、smtp、mail-key 和 slo-console 对应 `portal.root/guard/` 下的同名文件。reader 对应 `portal.root/reader`，iam-summary 对应 `portal.root/unified/secrets/iam-summary`。Cloudflare 的 cloud 和 access 只供相应管理服务的 LoadCredential 读取。未设置的密钥路径沿用目标端已有凭据。未填写发件账号时不会进行 SMTP 登录。
+- `credentials/` 下的 portal、config、smtp、mail-key 和 slo-console 对应 `portal.root/guard/` 下的同名文件。reader 对应 `portal.root/reader`。Cloudflare 的 cloud 和 access 只供相应管理服务的 LoadCredential 读取。未设置的密钥路径沿用目标端已有凭据。未填写发件账号时不会进行 SMTP 登录。
 - `portal.dsn` 用于运行时 PostgreSQL 连接，使用 peer 或受保护的客户端凭据。历史迁移工具独立运行。修改边缘接收端地址或端口时，已有 sender 配置也须同步更新。
 
-## 计算节点生命周期
+## 应用与计算节点接入
 
-`management` 单独配置管理节点。示例的 `nodes` 只包含 `c1`。配置中的计算节点首次登记为待接入，在门户签发令牌后按正常流程认领、核验并启用。新增节点从可用编号中依次分配，默认示例之后为 `c2`。未完成接入的节点不参与已启用节点的回执统计。
+Portal 和 SSO 部署在管理节点上。初始化目录只包含管理节点和 IAM。配置完成后，超级管理员可以按需添加多个 AI、Overleaf、Usage 或通用 OIDC 实例。同类型应用分别授权，显示名称可以修改，实例标识用于区分凭据、权限和回执。
 
-无论由配置初始化还是在门户登记，节点共用启停、维护、组件更新、采集凭据轮换、外网开关、解除和归档流程。超级管理员可以分别关联每台节点上的本地 SSH 身份和历史用量。升级保留 PostgreSQL 的接入记录及运行目录的 `registered.json`，同一节点只展示一次。变更已接入节点的地址、组号或 DNS 前先核对现有登记。
+在应用管理中登记内网地址和可选的公网地址，保存后领取该实例的接入配置。部署接收端时使用独立目录和端口，按 [反向代理示例](edge/module.nginx) 配置回调。保存好管理端的 `/etc/cube-policy/module-key`。Usage 需要单独的 `summary_token`，个人中心按授权读取各实例的用量。公网发布还需要配置对应的 Tunnel 和 Access 策略。
+
+在计算节点接入页面逐台登记，从门户领取安装命令和令牌。节点完成核验后再确认启用。取消接入会撤销 IAM 中的登记，节点侧已安装的组件由运维人员处理。Compute 可以先于 Usage 启用，采集端按需配置。升级保留 PostgreSQL 接入记录和运行时的 `registered.json`。
 
 管理端需要专用 Ed25519 密钥对 `/etc/cube-links/node` 和 `node.pub`。私钥由管理端保管。将渲染后的 `bindings/node.py` 和两个 `cube-links-recover` 单元随 Compute 接入包放入 `bindings/`。新节点认领时提交 SSH 主机公钥，管理端严格核对后再执行关联命令。
 

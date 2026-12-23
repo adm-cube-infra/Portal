@@ -10,25 +10,29 @@ def command(*args, script=None):
 
 accounts = {}
 events = {}
-with sqlite3.connect("file:/root/lab/ai/data/one-api.db?mode=ro", uri=True) as c:
-    for uid, name in c.execute(
-        "select oidc_id,username from users where deleted_at is null and length(oidc_id)=36"
-    ):
-        accounts.setdefault(uid, {})["ai"] = name
-links = json.loads(
-    command(
-        "docker",
-        "exec",
-        "ov-mongo-1",
-        "mongosh",
-        "--quiet",
-        "sharelatex",
-        "--eval",
-        """print(JSON.stringify(db.users.find({'thirdPartyIdentifiers.providerId':'oidc'},{email:1,thirdPartyIdentifiers:1}).toArray().map(u=>[u.thirdPartyIdentifiers.find(x=>x.providerId==='oidc').externalUserId,u.email])))""",
+if Path("/root/lab/ai/data/one-api.db").is_file():
+    with sqlite3.connect("file:/root/lab/ai/data/one-api.db?mode=ro", uri=True) as c:
+        for uid, name in c.execute(
+            "select oidc_id,username from users where deleted_at is null and length(oidc_id)=36"
+        ):
+            accounts.setdefault(uid, {})["ai"] = name
+try:
+    links = json.loads(
+        command(
+            "docker",
+            "exec",
+            "ov-mongo-1",
+            "mongosh",
+            "--quiet",
+            "sharelatex",
+            "--eval",
+            """print(JSON.stringify(db.users.find({'thirdPartyIdentifiers.providerId':'oidc'},{email:1,thirdPartyIdentifiers:1}).toArray().map(u=>[u.thirdPartyIdentifiers.find(x=>x.providerId==='oidc').externalUserId,u.email])))""",
+        )
     )
-)
-for uid, label in links:
-    accounts.setdefault(uid, {})["overleaf"] = label
+    for uid, label in links:
+        accounts.setdefault(uid, {})["overleaf"] = label
+except (OSError,subprocess.SubprocessError,ValueError):
+    pass
 records = command(
     "docker",
     "exec",

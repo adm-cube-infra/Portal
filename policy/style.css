@@ -1283,3 +1283,9 @@ footer {
 #nodes-dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 #node-cards section,#join-code{margin:1rem 0;padding:1rem;border:1px solid #8493a755;border-radius:14px}
 #node-cards button{margin:.2rem}
+#module-dialog{width:min(780px,94vw);max-height:88vh;overflow:auto}
+#module-dialog :is(pre,small,p){overflow-wrap:anywhere;white-space:pre-wrap}
+#module-add,#module-list section,#module-config{margin:1rem 0;padding:1rem;border:1px solid #8493a755;border-radius:14px}
+#module-add{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:.9rem;align-items:end}
+#module-add input:not([type=checkbox]),#module-add select{width:100%;display:block;margin-top:.35rem}
+.module-buttons,#module-sources{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.8rem}

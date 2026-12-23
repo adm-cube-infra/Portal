@@ -10,7 +10,6 @@ portal:
   client_id: portal
   issuer_slug: portal
   session_hours: 8
-  usage_host: ""
   session_host: ""
   refresh_seconds: 30
   enrollment_network: 192.0.2.0/24
@@ -23,9 +22,6 @@ portal:
   ldap_reader: ldap-reader
   admin_email: akadmin@example.test
 management: {dns: management, title: 管理节点, gid: 31103}
-# 计算节点初始清单。完成接入后统一由门户管理。
-nodes:
-  c1: {host: 192.0.2.195, dns: server1, title: 计算节点 1, gid: 31101, usageGid: 31121, usageLabel: Lab-Compute-1}
 ports: {ai: 3000, usage: 14885, overleaf: 8081, iam: 9000}
 smtp:
   host: localhost
@@ -49,4 +45,3 @@ credentials:
   mail_key_file: ""
   slo_token_file: ""
   ldap_password_file: ""
-  usage_summary_file: ""

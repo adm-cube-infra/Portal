@@ -1,73 +1,12 @@
 [
   {
-    "id": "c1",
-    "externalMode": "separate",
-    "title": "计算节点 1",
-    "host": "192.0.2.195",
-    "gid": 31101,
-    "dns": "server1",
-    "watch": "1",
-    "usageGid": 31121,
-    "usageLabel": "Lab-Compute-1"
-  },
-  {
     "id": "m",
     "externalMode": "separate",
     "title": "管理节点",
-    "host": "192.0.2.229",
+    "host": "192.0.2.77",
     "gid": 31103,
     "protected": true,
     "dns": "management"
-  },
-  {
-    "id": "ai",
-    "externalMode": "follow",
-    "title": "Cube AI",
-    "group": "cube-ai",
-    "adminGroup": "cube-ai-admins",
-    "links": {
-      "打开 AI": "https://ai-test.internal.example.org/sign-in?via=cube"
-    },
-    "rootRole": true,
-    "binding": "ai",
-    "port": 3000,
-    "access": true
-  },
-  {
-    "id": "overleaf",
-    "externalMode": "follow",
-    "title": "Leaf · Overleaf",
-    "group": "cube-overleaf",
-    "adminGroup": "cube-overleaf-admins",
-    "links": {
-      "打开 Leaf": "https://overleaf-test.internal.example.org/oidc/login"
-    },
-    "binding": "overleaf",
-    "notifyUnit": "cube-overleaf-notify.service",
-    "port": 8081,
-    "access": false
-  },
-  {
-    "id": "usage",
-    "externalMode": "follow",
-    "title": "Cube Usage",
-    "group": "cube-usage",
-    "adminGroup": "cube-usage-admins",
-    "links": {
-      "打开集群台账": "https://usage-test.internal.example.org/auth/cube"
-    },
-    "binding": "usage",
-    "port": 14885,
-    "access": true
-  },
-  {
-    "id": "bmc",
-    "externalMode": "off",
-    "title": "BMC",
-    "group": "cube-bmc-admins",
-    "reserved": true,
-    "protected": true,
-    "hint": "预留管理资格，尚未连接硬件"
   },
   {
     "id": "iam",

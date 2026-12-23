@@ -59,9 +59,28 @@ class Response(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
 
 
+def revoked_tokens(previous, incoming, cutoffs, now):
+    result = cutoffs.copy()
+    for uid, rights in previous.get("web", {}).items():
+        if rights.get("ai") and not incoming["web"].get(uid, {}).get("ai"):
+            result[uid] = max(result.get(uid, 0), now)
+    return result
+
+
 class Receive(Response):
+    def do_GET(self):
+        challenge = self.headers.get("X-Cube-Probe", "")
+        if self.path != "/snapshot" or not re.fullmatch("[0-9a-f]{64}", challenge):
+            return self.answer(404)
+        proof = hmac.new(
+            cfg["push"].encode(),
+            (cfg["site"] + ":" + challenge).encode(),
+            hashlib.sha256,
+        )
+        self.answer(200, proof.hexdigest().encode())
+
     def do_POST(self):
-        global state
+        global state, cutoffs
         if self.path != "/snapshot" or not hmac.compare_digest(
             self.headers.get("Authorization", "").encode(),
             ("Bearer " + cfg["push"]).encode(),
@@ -94,6 +113,10 @@ class Receive(Response):
                 ):
                     return self.answer(409)
                 if value != state:
+                    updated = revoked_tokens(state, value, cutoffs, int(time.time()))
+                    if updated != cutoffs:
+                        write(base / "revoked.json", json.dumps(updated).encode())
+                        cutoffs = updated
                     write(store, raw)
                     if "report" in value:
                         write(
@@ -125,6 +148,8 @@ class Local(Response):
         if not grants.get(("external_" if ext else "") + app):
             return self.answer(403, **{"X-Cube-Revision": str(s["revision"])})
         headers = {"X-Cube-Revision": str(s["revision"])}
+        if app == "ai":
+            headers["X-Cube-Revoked-Through"] = str(cutoffs.get(uid, 0))
         admin = grants.get(app + "_admin")
         if app == "ai" and admin and grants.get("ai_root"):
             headers["X-Cube-AI-Role"] = "root"
@@ -182,6 +207,9 @@ def serve():
     global state
     (base / "local").mkdir(mode=0o755, exist_ok=True)
     (base / "local").chmod(0o755)
+    cutoff_file = base / "revoked.json"
+    global cutoffs
+    cutoffs = json.loads(cutoff_file.read_bytes()) if cutoff_file.exists() else {}
     state = json.loads(store.read_bytes()) if store.exists() else {}
     for name in ("status.sock", "slo.sock"):
         sock = base / "local" / name
@@ -256,6 +284,118 @@ def publish(target):
         time.sleep(0.2)
 
 
+def instance_snapshot(app, grants, sessions, report=None):
+    """Send one instance only its own grants, translated to the adapter's local names."""
+    kind, key = app["kind"], app["id"]
+    web = {}
+    for uid, rights in grants["web"].items():
+        allowed = app["phase"] == "active" and rights.get(key, False)
+        local = {kind: allowed}
+        if allowed:
+            local.update(
+                {
+                    kind + suffix: bool(rights.get(key + suffix))
+                    for suffix in ("_admin", "_root")
+                }
+            )
+            local["external_" + kind] = bool(rights.get("external_" + key))
+            if kind == "usage":
+                local.update(
+                    {
+                        "usage" + k[len(key) :]: v
+                        for k, v in rights.items()
+                        if k.startswith(key + "_admin_")
+                    }
+                )
+        web[uid] = local
+    payload = dict(
+        site=key,
+        web=web,
+        revision=grants["revision"],
+        run=grants["run"],
+        serial=time.time_ns(),
+        sessions={sid: r for sid, r in sessions.items() if web.get(r[0], {}).get(kind)},
+    )
+    if report and kind == "usage":
+        payload["report"] = report
+    return payload
+
+
+def deliver_instance(item, grants, sessions, master):
+    uid = item["instance"]
+
+    def derive(purpose):
+        return hmac.new(
+            master, (uid + ":" + purpose).encode(), hashlib.sha256
+        ).hexdigest()
+
+    payload = instance_snapshot(item, grants, sessions)
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    status, digest = post(item["receiver"], derive("push"), raw)
+    if status != 200 or not hmac.compare_digest(
+        digest, hashlib.sha256(raw).hexdigest().encode()
+    ):
+        raise ValueError("instance receipt")
+    if item["kind"] == "overleaf":
+        status, version = post(
+            item["origin"] + "/cube/refresh",
+            derive("slo"),
+            b"",
+            {"X-Cube-Revision": str(grants["revision"])},
+        )
+        if status != 200 or version != str(grants["revision"]).encode():
+            raise ValueError("Overleaf callback")
+    write(
+        Path("/run/cube-delivery") / item["id"],
+        json.dumps([grants["revision"], grants["run"], payload["serial"]]).encode(),
+        0o644,
+    )
+
+
+def dynamic_targets():
+    from concurrent.futures import ThreadPoolExecutor
+
+    files = [
+        Path("/var/lib/cube-check") / name for name in ("grants.json", "sessions.json")
+    ]
+    done, inflight = {}, {}
+    master = (cred / "modules").read_bytes().strip()
+    if len(master) < 32:
+        raise ValueError("invalid module key")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        while True:
+            try:
+                stamp = tuple(f.stat().st_mtime_ns for f in files)
+                grants, sessions = [json.loads(f.read_bytes()) for f in files]
+                for name, (future, sent) in list(inflight.items()):
+                    if future.done():
+                        del inflight[name]
+                        if future.exception() is None:
+                            done[name] = (sent, time.monotonic())
+                        else:
+                            print(
+                                "instance delivery failed",
+                                name,
+                                type(future.exception()).__name__,
+                                flush=True,
+                            )
+                for item in grants.get("instances", []):
+                    name = item["id"]
+                    previous, last = done.get(name, (None, 0))
+                    if name not in inflight and (
+                        stamp != previous or time.monotonic() - last > 10
+                    ):
+                        inflight[name] = (
+                            pool.submit(
+                                deliver_instance, item, grants, sessions, master
+                            ),
+                            stamp,
+                        )
+            except (OSError, ValueError, KeyError) as exc:
+                print("waiting for web snapshot", type(exc).__name__, flush=True)
+            time.sleep(1)
+
+
 if __name__ == "__main__":
     cred = Path(os.environ["CREDENTIALS_DIRECTORY"])
     cfg = json.loads((cred / "config").read_text())
@@ -265,11 +405,9 @@ if __name__ == "__main__":
     if "targets" in cfg:
         targets = cfg["targets"]
         if (
-            not targets
-            or len({t["site"] for t in targets}) != len(targets)
+            len({t["site"] for t in targets}) != len(targets)
             or len({t["push"] for t in targets}) != len(targets)
-            or {app for t in targets for app in t["apps"]}
-            != {"ai", "usage", "overleaf"}
+            or {app for t in targets for app in t["apps"]} - {"ai", "usage", "overleaf"}
         ):
             raise ValueError("invalid or incomplete web targets")
         for t in targets:
@@ -281,6 +419,7 @@ if __name__ == "__main__":
                 raise ValueError("invalid web target")
         for t in targets:
             threading.Thread(target=publish, args=(t,)).start()
+        dynamic_targets()
     else:
         if len(cfg["push"]) < 40 or not cfg["clients"]:
             raise ValueError("invalid web credentials")

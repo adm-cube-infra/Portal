@@ -1,0 +1,9 @@
+# Include in the internal virtual host for this instance only.
+location = /cube-module/snapshot {
+    client_max_body_size 16m;
+    proxy_pass https://127.0.0.1:9444/snapshot;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-Cube-Probe $http_x_cube_probe;
+    proxy_cache off;
+    access_log off;
+}

@@ -299,9 +299,18 @@ def apply(r, op, source, held, login, spare, password):
 def override(name, uid, gid, home):
     call("sss_override", "user-add", name + "@cube", "-u", uid, "-g", gid, "-h", home)
     call("sss_cache", "-u", name)
-    found = passwd("sss", name)
-    if not found or found[2:4] != [uid, gid] or found[5] != home:
-        raise RuntimeError("SSSD mapping not visible")
+    def visible():
+        found = passwd("sss", name)
+        return found and found[2:4] == [uid, gid] and found[5] == home
+
+    if not visible():
+        # On a fresh host SSSD may not load the local view until its first restart.
+        stored = overrides().get(name)
+        if not stored or stored[2:4] != [uid, gid] or stored[5] != home:
+            raise RuntimeError("SSSD mapping not stored")
+        call("systemctl", "restart", "sssd.service")
+        if not visible():
+            raise RuntimeError("SSSD mapping not visible")
 
 
 def run(d):

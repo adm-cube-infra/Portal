@@ -15,6 +15,12 @@ sites = {"portal" + suffix + "." + d for d in domains if d}
 
 def browser_links(app, host):
     links = app.get("links", {})
+    if app.get("origin"):
+        if domains[1] and host=="portal"+suffix+"."+domains[1]:
+            if not app.get("published"):
+                return {}
+            return {label:app["publicOrigin"]+url[len(app["origin"]):] for label,url in links.items()}
+        return links
     if host == "192.0.2.229":
         return links
     from urllib.parse import urlsplit
@@ -149,10 +155,19 @@ def recover():
 
 def retry_native():
     last = 0
+    checked_retired = False
     while True:
         try:
             cfg = e.read()
             if cfg["revision"] != rollout.native or time.monotonic() - last > 30:
+                if not checked_retired:
+                    if any(app["phase"]=="removed" for app in cfg.get("modules",[])):
+                        if not lifecycle.directory({"action":"retired-modules"}).get("ok"):
+                            raise RuntimeError("directory cleanup pending")
+                    checked_retired = True
+                if cfg["revision"] != rollout.native:
+                    import modules
+                    modules.project_directory(cfg)
                 reconcile_native(cfg)
                 rollout.native = cfg["revision"]
                 last = time.monotonic()
@@ -384,7 +399,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = personal.handle(route, data, actor, get, e.read())
                 return self.reply(200, result)
             writing = route in {"account", "save", "display-name", "avatar", "note"}
-            if route == "nodes" and data.get("op") != "list":
+            if route in {"nodes","modules"} and data.get("op") != "list":
                 writing = True
             with lock if writing else nullcontext():
                 if writing and ops.records(True):
@@ -400,6 +415,13 @@ class Handler(BaseHTTPRequestHandler):
                 root = u["is_superuser"] and (e.owner(u) or mine["iam_root"]["value"])
                 if u["is_superuser"] and not root:
                     raise PermissionError()
+                if route == "modules":
+                    import modules
+                    if not root:
+                        raise PermissionError
+                    if writing and (storage.pending() or binding_writing):
+                        raise ValueError("等待身份关联完成")
+                    return self.reply(200, modules.manage(data,current,u["username"],commit))
                 if route == "nodes":
                     import enroll
 
@@ -463,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
                                     if app.get("host")
                                     and mine[app["external"]]["value"]
                                     else None,
-                                    links=browser_links(app, self.headers["Host"]),
+                                    links=browser_links(app, self.headers["Host"]) if not app.get("published") or mine[app["external"]]["value"] or not domains[1] or self.headers["Host"]!="portal"+suffix+"."+domains[1] else {},
                                     hint=app.get("hint"),
                                 )
                             )
@@ -655,7 +677,7 @@ class Handler(BaseHTTPRequestHandler):
                             access=e.ACCESS,
                             apps=[
                                 dict(app, lan=personal.lan_address(app["id"]))
-                                for app in e.APPS
+                                for app in e.APPS if app.get("phase")!="removed"
                             ],
                             modes=e.MODES,
                             delegated=not root,

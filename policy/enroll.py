@@ -159,7 +159,8 @@ def admin(data, actor, config):
                 title=title,
                 host=ip,
                 gid=32000 + n * 50,
-                usageGid=32020 + n * 50,
+                instance=str(__import__("uuid").uuid4()),
+                kind="compute",
                 watch=str(n),
                 dns="server" + str(n),
                 externalMode="separate",
@@ -176,6 +177,8 @@ def admin(data, actor, config):
             ).fetchone()
             if not row or row["epoch"] != data["epoch"]:
                 raise ValueError("状态已更新，请刷新。")
+            if op=="rotate" and "usageGid" not in row["app"]:
+                raise ValueError("节点无托管采集凭据")
             allowed = {
                 "ticket": {
                     "new",
@@ -343,7 +346,7 @@ def machine(data, ip):
                 raise ValueError()
             db.execute(
                 "UPDATE enrolled SET ticket=NULL,client=%s,public_keys=%s,collector=%s WHERE id=%s",
-                (client, Jsonb(keys), secrets.token_hex(32), node),
+                (client, Jsonb({k:v for k,v in keys.items() if k!="stream" or "usageGid" in row["app"]}), secrets.token_hex(32) if "usageGid" in row["app"] else None, node),
             )
             change(db, node, "claimed", row["operator"])
             return dict(id=node)

@@ -18,6 +18,151 @@ ARCHIVE = "users/cube-archive/"
 @transaction.atomic
 def perform(data):
     users = User.objects.select_for_update()
+    if data["action"] == "retired-modules":
+        from authentik.core.models import Application
+        from authentik.providers.oauth2.models import OAuth2Provider
+        from authentik.policies.models import PolicyBinding
+
+        retired = {item["id"]: item for item in data["items"]}
+        for provider in OAuth2Provider.objects.select_for_update().filter(
+            client_id__in=retired
+        ):
+            item = retired[provider.client_id]
+            if (
+                not re.fullmatch(
+                    "(ai|usage|overleaf|oidc)[0-9a-f]{20}", provider.client_id
+                )
+                or provider.name != provider.client_id
+                or item["group"] != "cube-" + provider.client_id
+            ):
+                raise PermissionError()
+            group = Group.objects.get(name=item["group"])
+            target = Application.objects.select_for_update().get(
+                slug=provider.client_id, provider=provider
+            )
+            if (
+                group.attributes.get("CUBE_INSTANCE") != item["instance"]
+                or group.is_superuser
+                or not PolicyBinding.objects.filter(
+                    target=target, group=group, order=0
+                ).exists()
+            ):
+                raise PermissionError()
+            target.delete()
+            provider.delete()
+        return {"ok": True}
+    if data["action"] == "module":
+        from authentik.core.models import Application
+        from authentik.providers.oauth2.models import OAuth2Provider
+        from authentik.policies.models import PolicyBinding
+
+        app = data["app"]
+        client = app["id"]
+        if (
+            not re.fullmatch("(ai|usage|overleaf|oidc|bmc)[0-9a-f]{20}", client)
+            or app["group"] != "cube-" + client
+        ):
+            raise PermissionError
+        template = OAuth2Provider.objects.get(name="portal")
+        from authentik.rbac.models import Role
+
+        role = Role.objects.get(name="Cube POSIX membership bridge")
+
+        def scoped_group(name):
+            group, created = Group.objects.get_or_create(
+                name=name, defaults={"attributes": {"CUBE_INSTANCE": app["instance"]}}
+            )
+            if not created:
+                if (
+                    group.attributes.get("CUBE_INSTANCE") != app["instance"]
+                    or group.is_superuser
+                    or group.roles.exists()
+                    or group.parents.exists()
+                ):
+                    raise PermissionError()
+                return group
+            for permission in ("add_user_to_group", "remove_user_from_group"):
+                role.assign_perms("authentik_core." + permission, obj=group)
+            return group
+
+        if app.get("published"):
+            from authentik.providers.oauth2.models import ScopeMapping
+
+            name = "cube-external-" + client
+            if app["externalGroup"] != name:
+                raise PermissionError()
+            scoped_group(name)
+            scope, _ = ScopeMapping.objects.select_for_update().get_or_create(
+                name="Cube Cloudflare lab grants",
+                scope_name="profile",
+                defaults={"expression": "return {\n}"},
+            )
+            expr = scope.expression.rstrip()
+            if not expr.startswith("return {") or not expr.endswith("}"):
+                raise PermissionError()
+            line = f'    "external_{client}": "allow" if request.user.is_active and ak_is_group_member(request.user, name="{name}") else "deny",\n'
+            if app["phase"] == "removed":
+                scope.expression = expr.replace(line, "")
+            elif line not in expr:
+                scope.expression = expr[:-1] + line + "}"
+            scope.save()
+        if not app.get("callback"):
+            return {"ok": True}
+        group = scoped_group(app["group"])
+        existing = (
+            OAuth2Provider.objects.select_for_update().filter(client_id=client).first()
+        )
+        if existing:
+            target = Application.objects.select_for_update().get(
+                slug=client, provider=existing
+            )
+            if (
+                existing.name != client
+                or not PolicyBinding.objects.filter(
+                    target=target, group=group, order=0
+                ).exists()
+            ):
+                raise PermissionError()
+            if app["phase"] == "removed":
+                target.delete()
+                existing.delete()
+            elif target.name != app["title"]:
+                target.name = app["title"]
+                target.save(update_fields=["name"])
+            return {"ok": True}
+        if app["phase"] == "removed":
+            return {"ok": True}
+        provider = OAuth2Provider.objects.create(
+            name=client,
+            client_id=client,
+            client_secret=data["secret"],
+            client_type="confidential",
+            authorization_flow=template.authorization_flow,
+            invalidation_flow=template.invalidation_flow,
+            signing_key=template.signing_key,
+            grant_types=["authorization_code"],
+            sub_mode=template.sub_mode,
+            include_claims_in_id_token=True,
+            _redirect_uris=[
+                dict(
+                    url=app[k],
+                    matching_mode="strict",
+                    redirect_uri_type="authorization",
+                )
+                for k in ("callback", "publicCallback")
+                if k in app
+            ],
+        )
+        provider.property_mappings.set(template.property_mappings.all())
+        target = Application.objects.create(
+            slug=client,
+            name=app["title"],
+            provider=provider,
+            meta_launch_url=next(iter(app["links"].values())),
+            policy_engine_mode="any",
+        )
+        PolicyBinding.objects.create(target=target, group=group, order=0)
+        return {"ok": True}
     if data["action"] == "display-name":
         u = users.get(uuid=data["uuid"], type="internal", is_active=True)
         name = data["name"].strip()

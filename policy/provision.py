@@ -10,9 +10,10 @@ lab = Path("/root/lab")
 cluster = lab / "cluster"
 policy = Path("/usr/local/lib/cube-policy")
 sys.path.insert(0, str(cluster / "scripts"))
-from bootstrap_db import mysql
+def mysql(query):
+    from bootstrap_db import mysql as execute
+    return execute(query)
 
-os.chdir(cluster)
 
 
 def run(*args):
@@ -41,7 +42,7 @@ def check(app):
     return n
 
 
-def publish(db):
+def publish(db, collect):
     new = []
     current = policy / "registered.json"
     known = (
@@ -78,13 +79,15 @@ def publish(db):
             a["retired"] = True
         new.append(a)
     atomic(policy / "registered.json", json.dumps(new))
-    base = json.loads((policy / "applications.json").read_text())
-    atomic(
-        cluster / "applications.json",
-        json.dumps(enroll.engine.merge_catalog(base, new)),
-    )
-    run("python3", "scripts/topology.py", "render")
-    run("docker", "compose", "up", "-d", "--no-deps", "--no-build", "--wait", "web")
+    if collect:
+        os.chdir(cluster)
+        base = json.loads((policy / "applications.json").read_text())
+        atomic(
+            cluster / "applications.json",
+            json.dumps(enroll.engine.merge_catalog(base, new)),
+        )
+        run("python3", "scripts/topology.py", "render")
+        run("docker", "compose", "up", "-d", "--no-deps", "--no-build", "--wait", "web")
     run("systemctl", "restart", "cube-check", "cube-policy", "cube-push")
     run("systemctl", "start", "cube-roles")
     run("systemctl", "restart", "cube-push")
@@ -114,8 +117,9 @@ def authorize(r):
     pin_host(ip, r["public_keys"]["host"])
     live = lab / node / "live"
     secret = lab / node / "secrets" / "collector"
-    secret.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    atomic(secret, r["collector"], 0o600)
+    if r["collector"]:
+        secret.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic(secret, r["collector"], 0o600)
     for key, user, home, cmd in (
         (
             "watch",
@@ -130,6 +134,8 @@ def authorize(r):
             'port-forwarding,permitopen="127.0.0.1:14338",command="/usr/bin/python3 /usr/local/bin/live.py"',
         ),
     ):
+        if key=="stream" and not r["collector"]:
+            continue
         public = r["public_keys"][key]
         if not re.fullmatch("ssh-ed25519 [A-Za-z0-9+/]{68}", public):
             raise ValueError("key")
@@ -182,6 +188,9 @@ def process(db, r):
     phase = r["phase"]
     actor = r["operator"]
     n = check(r["app"])
+    collect = "usageGid" in r["app"]
+    if collect:
+        os.chdir(cluster)
     if node != "c" + n:
         raise ValueError()
 
@@ -189,6 +198,8 @@ def process(db, r):
         enroll.change(db, node, phase, actor, detail)
 
     def usage(enabled):
+        if not collect:
+            return
         mysql(
             f"UPDATE accounting.cluster_node SET enabled={int(enabled)} WHERE node_id='{node}'"
         )
@@ -198,7 +209,10 @@ def process(db, r):
         return
     if phase == "claimed":
         authorize(r)
-        publish(db)
+        publish(db, collect)
+        if not collect:
+            change("prepared", "身份服务已就绪")
+            return
         run("python3", "scripts/topology.py", "prepare", node)
         if not re.fullmatch("[a-f0-9]{64}", r["collector"]):
             raise ValueError("collector")
@@ -209,7 +223,7 @@ def process(db, r):
         change("prepared", "已分配节点组及采集凭据")
     elif phase == "verifying":
         marker = lab / node / "live/snapshot.json"
-        if not marker.exists() or time.time() - marker.stat().st_mtime > 15:
+        if collect and (not marker.exists() or time.time() - marker.stat().st_mtime > 15):
             return
         report = json.loads(Path("/run/cube-push/report/status.json").read_text())
         info = report["nodes"].get(n, {})
@@ -219,13 +233,13 @@ def process(db, r):
             or info.get("revision") != report["revision"]
         ):
             return
-        if not int(
+        if collect and not int(
             mysql(
                 f"SELECT COUNT(*) FROM accounting.node_applied_batch WHERE node_id='{node}' AND created_us>UNIX_TIMESTAMP()*1000000-120000000"
             ).strip()
         ):
             return
-        change("ready", "已收到采样、实时快照及策略回执")
+        change("ready", "已收到策略回执" if not collect else "已收到采样、实时快照及策略回执")
     elif phase in ("enable", "disable", "maintain", "publish", "unpublish"):
         effective = db.execute(
             "SELECT payload FROM status WHERE name='effective'"
@@ -251,7 +265,7 @@ def process(db, r):
     elif phase == "cancelling":
         pin_host(r["app"]["host"])
         # Only touch the identities created by this enrollment on the controller.
-        for home in [Path("/home/usage" + n), Path("/var/lib/cube-watch" + n)]:
+        for home in ([Path("/home/usage" + n)] if collect else []) + [Path("/var/lib/cube-watch" + n)]:
             try:
                 user = pwd.getpwnam(home.name)
             except KeyError:
@@ -267,7 +281,7 @@ def process(db, r):
             ):
                 run("loginctl", "terminate-user", home.name)
         secret = lab / node / "secrets/collector"
-        if secret.exists():
+        if collect and secret.exists():
             usage(False)
             mysql(f"ALTER USER IF EXISTS 'adm_collector_{node}'@'%' ACCOUNT LOCK")
         current = policy / "registered.json"
@@ -275,7 +289,7 @@ def process(db, r):
             current.exists()
             and any(a["id"] == node for a in json.loads(current.read_text()))
         ):
-            publish(db)
+            publish(db, collect)
         if r["join_origin"] == "cancelled":
             hosts = Path("/etc/hosts")
             marker = f"{r['app']['host']} {r['app']['dns']}-test.internal.example.org # Cube enrollment {node}"
@@ -293,13 +307,14 @@ def process(db, r):
     elif phase == "detaching":
         pin_host(r["app"]["host"])
         usage(False)
-        for path in [Path("/home/usage" + n), Path("/var/lib/cube-watch" + n)]:
+        for path in ([Path("/home/usage" + n)] if collect else []) + [Path("/var/lib/cube-watch" + n)]:
             (path / ".ssh/authorized_keys").unlink(missing_ok=True)
             run("loginctl", "terminate-user", path.name) if subprocess.run(
                 ["loginctl", "show-user", path.name], capture_output=True
             ).returncode == 0 else None
-        mysql(f"ALTER USER 'adm_collector_{node}'@'%' ACCOUNT LOCK")
-        publish(db)
+        if collect:
+            mysql(f"ALTER USER 'adm_collector_{node}'@'%' ACCOUNT LOCK")
+        publish(db, collect)
         change("detached", "已关闭转发与采集凭据，保留历史")
     elif phase == "rotate":
         import secrets
@@ -311,24 +326,8 @@ def process(db, r):
         change("prepared", "请在节点执行安装命令刷新采集凭据")
 
 
-def seed(db):
-    from psycopg.types.json import Jsonb
-
-    present = {r["id"] for r in db.execute("SELECT id FROM enrolled")}
-    for key, app in enroll.engine.SEEDS.items():
-        if key in present:
-            continue
-        check(app)
-        db.execute(
-            """INSERT INTO enrolled(id,ip,app,phase,operator)
-            VALUES(%s,%s,%s,'new','bootstrap') ON CONFLICT(id) DO NOTHING""",
-            (key, app["host"], Jsonb(dict(app, registered=True))),
-        )
-
-
 def main():
     with storage.connect(named=True) as db:
-        seed(db)
         r = db.execute(
             """SELECT *, updated < now() - interval '30 minutes' expired FROM enrolled
             WHERE phase IN ('cancelling','claimed','verifying','publish','unpublish','enable','disable','maintain','detaching','rotate')
