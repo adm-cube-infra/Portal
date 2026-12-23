@@ -1,6 +1,7 @@
 """Only the policy service may request a change through the local account socket."""
 
 import json
+import os
 import re
 import socket
 import storage, mailbox_verify
@@ -110,7 +111,7 @@ def change(data, actor, people, config, allowed, commit):
         if op == "email":
             payload["previous"] = person["email"]
     ident = ops.begin(op, actor["username"], username, config["revision"] + 1)
-    if op == "email":
+    if op == "email" and os.environ.get("CUBE_ACCESS_SYNC") == "1":
         with storage.connect() as db:
             db.execute(
                 "INSERT INTO access_cleanup(operation,subject,previous) VALUES(%s,%s,%s)",

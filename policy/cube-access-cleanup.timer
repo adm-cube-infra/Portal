@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the queue of changed Access email addresses
+
+[Timer]
+OnActiveSec=2s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

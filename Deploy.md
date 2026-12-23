@@ -417,7 +417,14 @@ install -m644 portal-wan/policy/{node_cloud,console}.py /usr/local/lib/cube-poli
 systemd-creds encrypt --with-key=host --name=cloud portal-wan/credentials/cloud guard/cloud.cred
 install -d /etc/systemd/system/cube-enroll.service.d
 printf '[Service]\nLoadCredentialEncrypted=cloud:/root/lab/guard/cloud.cred\n' >/etc/systemd/system/cube-enroll.service.d/cloud.conf
+install -m644 portal-wan/policy/{access_cleanup,lifecycle}.py /usr/local/lib/cube-policy/
+install -m644 portal-wan/policy/cube-access-cleanup.{service,timer} /etc/systemd/system/
+systemd-creds encrypt --with-key=host --name=access portal-wan/credentials/access guard/access.cred
+install -d /etc/systemd/system/cube-policy.service.d
+printf '[Service]\nEnvironment=CUBE_ACCESS_SYNC=1\n' >/etc/systemd/system/cube-policy.service.d/access.conf
 systemctl daemon-reload
+systemctl enable --now cube-access-cleanup.timer
+systemctl is-active cube-access-cleanup.timer
 systemctl restart cube-policy
 sed 's/@NODE@/m/g' cube-portal/management/ssh/sshd.conf >/etc/ssh/cube-external.conf
 echo '@include sshd' >/etc/pam.d/cube-external
@@ -426,6 +433,8 @@ sshd -t -f /etc/ssh/cube-external.conf
 systemctl daemon-reload
 systemctl enable --now cube-external
 ```
+
+开启 Access 后，修改邮箱会等待旧邮箱的 Access 会话和席位核对。仅内网部署无需开启此任务。定时器每次执行结束 10 秒后检查下一笔任务。若门户显示等待，检查 `systemctl list-timers cube-access-cleanup.timer` 和 `journalctl -u cube-access-cleanup.service`。若身份源不符、席位共享或关联 WARP，保留现场并人工核对。升级已有站点时，同时更新 lifecycle.py、定时器及加密凭据。
 
 ### 公网反代与发布
 

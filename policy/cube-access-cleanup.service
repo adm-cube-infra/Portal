@@ -1,0 +1,15 @@
+[Unit]
+Description=Synchronize changed Cube ID email addresses with Cloudflare Access
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=cube-policy
+EnvironmentFile=-/etc/cube-policy/domains.env
+LoadCredentialEncrypted=access:/root/lab/guard/access.cred
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-policy/access_cleanup.py
+UMask=0077
+TimeoutStartSec=180
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict

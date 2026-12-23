@@ -46,7 +46,7 @@ class Instances(unittest.TestCase):
         from unittest.mock import patch
 
         with TemporaryDirectory() as d, patch.dict(os.environ, CREDENTIALS_DIRECTORY=d):
-            (Path(d) / "modules").write_bytes(os.urandom(32))
+            (Path(d) / "modules").write_text(os.urandom(32).hex())
             first = self.new("usage", "research")
             second = self.new("usage", "teaching")
             token = modules.credentials(first)["summary_token"]
