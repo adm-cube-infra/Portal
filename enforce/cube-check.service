@@ -1,0 +1,17 @@
+[Unit]
+Description=Cube ID private authorization check
+After=network-online.target
+[Service]
+SupplementaryGroups=cube-policy
+User=cube-check
+StateDirectory=cube-check
+StateDirectoryMode=0755
+UMask=0077
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-check.py
+Restart=always
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target

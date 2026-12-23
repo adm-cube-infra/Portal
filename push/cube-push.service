@@ -1,0 +1,17 @@
+[Unit]
+Description=Cube ID event dispatcher
+Requires=cube-push.socket
+After=network.target cube-push.socket
+[Service]
+RuntimeDirectory=cube-push
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-hub.py
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

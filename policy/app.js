@@ -1,0 +1,1154 @@
+"use strict";
+const $ = (s) => document.querySelector(s);
+const esc = (v) =>
+  String(v).replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+const entries = Object.entries;
+const tabs = { users: "账号", roles: "角色", global: "全局" };
+let state,
+  kind = "users",
+  id,
+  edit,
+  original,
+  target,
+  simulation,
+  timer,
+  seq = 0,
+  busy = false;
+const dirty = () => JSON.stringify(edit) !== original;
+const discard = () => !dirty() || confirm("放弃未保存的变更？");
+async function request(route, body = {}, signal) {
+  const r = await fetch("/cube-sessions/api/" + route, {
+    signal,
+    method: "POST",
+    headers: {
+      "X-Cube-Request": "console",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  if (r.status === 401) {
+    if (accountDialog?.open) {
+      throw Object.assign(Error("登录已过期，请重新登录后再提交。"), {status:401});
+    }
+    const next = location.pathname + location.search + location.hash;
+    location.replace("/oidc/login?next=" + encodeURIComponent(next));
+    throw Error("正在跳转到 Cube ID 登录页…");
+  }
+  if (r.redirected || !r.headers.get("content-type")?.includes("application/json")) {
+    throw Error("未收到有效回执，请检查登录状态。");
+  }
+  const data = await r.json();
+  if (!r.ok) {
+    const error = new Error(data.error || "服务暂不可用");
+    error.status = r.status;
+    throw error;
+  }
+  return data;
+}
+function userLabel(key) {
+  const row = state.directory?.[key] || state.users[key];
+  return row ? (row.name || row.username) + "<" + row.username + ">" +
+    (row.note ? "(" + row.note + ")" : "") : "";
+}
+function items() {
+  return entries(kind === "users" ? state.users : state.config.roles)
+    .filter(([k]) => !state.delegated || (k !== state.actorId && !state.superusers.includes(k)))
+    .map(([k, x]) => [k, kind === "users" ? userLabel(k) : x.name])
+    .sort((a, b) => a[1].localeCompare(b[1], "zh"));
+}
+function internalLabel(lan, target) {
+  if (!lan) return esc(target || "");
+  const resolved = lan.ip || "解析失败";
+  return esc(lan.name + " / " + resolved +
+    (target && lan.ip !== target ? " · 配置地址 " + target : ""));
+}
+function connectionLines(lan, ip, wan) {
+  return "<small>内网访问：" + internalLabel(lan, ip) + ":22</small>" +
+    (wan ? "<br><small>外网访问：" + esc(wan) + ":443 · cloudflared</small>" : "");
+}
+function personal() {
+  document.title = (state.iam ? "个人中心" : state.personal[0]?.title || "节点") + " · Cube ID";
+  $("#workspace").hidden = false;
+  $("#manage-link").hidden = !state.manager;
+  if (!state.iam) {
+    $(".brand").href = $("#my-link").href = location.pathname + location.search;
+  }
+  $("#my-link").setAttribute("aria-current", "page");
+  personalNav();
+
+  if (state.iam) loadWebSessions();
+  loadProfile();
+  $("main").hidden = true;
+  $("#status").textContent = "";
+  const mine = $("#mine");
+  mine.hidden = false;
+  const cards = state.personal.filter(app => !["Cube IAM", "BMC"].includes(app.title));
+  const iamLan = state.personal.find(app => app.title === "Cube IAM")?.lan;
+  if (state.iam) {
+    cards.push({ title: "Cube ID 账号设置", icon: "iam", lan: iamLan, caption: "个人资料、密码与登录方式", links: { "打开设置": "/if/user/settings" } });
+    if (state.nativeAdmin) {
+      cards.push({ title: "authentik 管理后台", icon: "m", lan: iamLan, caption: "身份源、认证流程与应用", links: { "管理 authentik": "/if/admin/" } });
+    }
+  }
+  const icons = {"Cube AI":"ai","Leaf · Overleaf":"leaf","Cube Usage":"usage","管理节点":"m","计算节点 1":"c1","计算节点 2":"c2"};
+  mine.innerHTML =
+    '<div class="hero"><div><h1>我的应用</h1><p>' +
+    esc(state.username) + " · " + cards.length + " 个入口</p></div>" +
+    $("#pattern").innerHTML + '</div><div class="app-grid">' +
+    cards.map(app => {
+      const icon = app.icon || icons[app.title];
+      const image = icon ? '<img class="app-icon" alt="" src="/static/cube/'+icon+'.svg">' : '<div class="tile-icon">'+cubeIcon(app.host?"server":"cube")+'</div>';
+      const caption=app.caption || app.allowed.join(" · ");
+      const actions=app.host ? connectionLines(app.lan,app.host,app.wan)+'<code>ssh -p 22 '+esc(state.username)+'@'+esc(app.host)+'</code><button class="goto-ssh" data-section="connect">连接配置 ↗</button>' :
+        entries(app.links).map(([name,url])=>{
+          const host = new URL(url,location.href).hostname;
+          const label = app.lan?.name === host ? internalLabel(app.lan) : esc(host);
+          return '<small>'+label+'</small><a href="'+esc(url)+'">'+esc(name)+'</a>';
+        }).join(" ");
+      return '<section>'+image+'<h2>'+esc(app.title.replace("Leaf · ",""))+'</h2><p>'+esc(caption)+'</p>'+actions+'</section>';
+    }).join("")+"</div>";
+  mine.onclick = (e) => {
+    if (e.target.dataset.section) location.hash = e.target.dataset.section;
+  };
+  showPersonal();
+}
+function locked(key) {
+  return (
+    state.delegated &&
+    (state.locked.includes(key) ||
+      state.protectedSSH?.[id]?.includes(key) ||
+      (["iam", "external_iam"].includes(key) && state.reserved.includes(id)))
+  );
+}
+function modeField(app) {
+  const mode = (edit.modes || state.config.modes)[app.id];
+  if (kind !== "global")
+    return "<p>外网访问 · " + esc(state.modes[mode]) + "</p>";
+  return (
+    '<label>外网访问模式 <select data-mode="' +
+    esc(app.id) +
+    '">' +
+    entries(state.modes)
+      .map(
+        ([key, label]) =>
+          '<option value="' +
+          key +
+          '" ' +
+          (key === mode ? "selected" : "") +
+          ">" +
+          esc(label) +
+          "</option>",
+      )
+      .join("") +
+    "</select></label>"
+  );
+}
+function application(app) {
+  const fields = entries(app.fields).filter(([k]) => !locked(k));
+  if (!fields.length) return "";
+  return (
+    '<div class="application" data-app="' +
+    esc(app.id) +
+    '"><h4>' +
+    esc(app.title) +
+    (app.lan || app.host ? "<small>" + internalLabel(app.lan,app.host) + "</small>" : "") +
+    "</h4>" +
+    (app.hint && app.id !== "iam" ? "<p>" + esc(app.hint) + "</p>" : "") +
+    (!state.delegated && app.id === "iam" ? "<p>超级管理员拥有全部应用、节点和 authentik 原生后台权限，可继续授予超级管理员。</p>" : "") +
+    (!state.delegated && app.id === "ai" ? "<p>超级管理员可管理 Cube AI 系统设置与密钥。</p>" : "") +
+    modeField(app) +
+    rows(
+      Object.fromEntries(
+        fields.filter(
+          ([key]) =>
+            kind === "global" ||
+            key !== app.external ||
+            state.config.modes[app.id] === "separate",
+        ),
+      ),
+    ) +
+    "</div>"
+  );
+}
+async function load(message = "") {
+  clearTimeout(timer);
+  seq++;
+  if(!waitingFor) $("main").hidden = true;
+  $("#denied").hidden = true;
+  try {
+    $("#web-sessions").hidden = $("#mine").hidden = $("#profile").hidden = true;
+    state = await request("state", {
+      node: new URLSearchParams(location.search).get("node"),
+      personal: location.pathname === "/" && !new URLSearchParams(location.search).has("node"),
+    });
+    $("#bindings-open").hidden = Boolean(state.personal || state.delegated);
+    if (state.personal) return personal();
+    monitor();
+    document.title = "角色与策略 · Cube ID";
+    if (state.delegated) kind = "users";
+    $("#manage-link").hidden = false;
+    $("#manage-link").setAttribute("aria-current", "page");
+    $("#rev").textContent =
+      "版本 " + state.config.revision + " · 上次由 " + state.config.actor + " 保存 · 当前登录 " + state.username;
+    $("#status").textContent = message;
+    select(id);
+    $("main").hidden = false;
+  } catch (e) {
+    if (e.status === 403) {
+      $("#workspace").hidden = $("#manage-link").hidden = true;
+      const node = new URLSearchParams(location.search).get("node");
+      const title = node ? "节点访问" : "个人中心";
+      document.title = title + " · Cube ID";
+      $("#denied-title").textContent = title;
+      $("#denied-title").after($("#status"));
+      $("#status").textContent = "当前账号无权访问" + title + "。";
+      $("#denied").hidden = false;
+      return;
+    }
+    $("#status").textContent = e.message;
+  }
+}
+function select(key) {
+  profileSeq++;
+  $("#tools").replaceChildren();
+  $("#subject-title").replaceChildren();
+  $("#session-admin").replaceChildren();
+  $("#key-admin").replaceChildren();
+  const c = state.config;
+  const global = kind === "global",
+    role = kind === "roles";
+  const all = items();
+  $("#remove").hidden = !role || (!key && !all.length) || key === "";
+  id = global
+    ? null
+    : role && key === ""
+      ? ""
+      : all.find(([k]) => k === key)?.[0] || all[0]?.[0];
+  accountControls();
+  toggleTool();
+  const empty = !id && !role && !global;
+  $("#choose-account").hidden = global || empty;
+  $("#choose-account").textContent =
+    (role ? "选择角色" : "选择账号") +
+    " · " +
+    (all.find(([k]) => k === id)?.[1] || "新建角色");
+  $("#choose-account").setAttribute("aria-expanded", "false");
+  $("footer").hidden = empty;
+  $("#result").hidden = empty;
+  if (empty) {
+    clearTimeout(timer);
+    seq++;
+    edit = undefined;
+    original = undefined;
+    $("#editor").textContent = "暂无可管理账号";
+    $("#list").replaceChildren();
+    return;
+  }
+  if (
+    !global &&
+    !role &&
+    (!state.delegated ||
+      (!state.reserved.includes(id) &&
+        !state.protectedSSH?.[id]?.length &&
+        !state.effective[id].ssh_m.value))
+  ) {
+    const targetId = id,
+      btn = document.createElement("button");
+    btn.textContent = "查看公钥与审计";
+    btn.type = "button";
+    btn.onclick = () => {
+      if (toggleTool("key-admin", btn)) loadProfile(targetId);
+    };
+    $("#tools").append(btn);
+  }
+  if (
+    !global &&
+    !role &&
+    id &&
+    (!state.delegated || !state.reserved.includes(id))
+  ) {
+    const target = id,
+      container = $("#session-admin");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "管理活动会话";
+    button.onclick = () => {
+      if (!toggleTool("session-admin", button)) return;
+      const web = document.createElement("div"),
+        ssh = document.createElement("div");
+      container.replaceChildren(web, ssh);
+      loadWebSessions("", target, web);
+      loadSSH(ssh, target);
+    };
+    $("#tools").append(button);
+  }
+  simulation = null;
+  edit = global
+    ? {
+        type: kind,
+        modes: { ...c.modes },
+        defaults: { ...c.defaults },
+        force: { ...c.force },
+      }
+    : { type: kind, id, roles: [], rules: {}, ...structuredClone(c[kind][id]) };
+  original = JSON.stringify(edit);
+  $("nav").innerHTML = entries(tabs)
+    .filter(([k]) => !state.delegated || k === "users")
+    .map(
+      ([k, label]) =>
+        '<button data-tab="' +
+        k +
+        '" aria-pressed="' +
+        (k === kind) +
+        '">' +
+        label +
+        "</button>",
+    )
+    .join("");
+  $("#list").innerHTML = global
+    ? "<p>全局强制优先于个人和角色设置。</p>"
+    : '<input id="filter" placeholder="搜索' +
+      tabs[kind] +
+      '" type="search">' +
+      (role ? '<button data-key="">＋ 新建角色</button>' : "") +
+      all
+        .map(
+          ([k, label]) =>
+            '<button data-key="' +
+            esc(k) +
+            '" aria-pressed="' +
+            (id === k) +
+            '">' +
+            esc(label) +
+            (!role && !state.users[k].is_active ? " · 禁用" : "") +
+            "</button>",
+        )
+        .join("");
+  if (!global)
+    $("#filter").oninput = (e) =>
+      document
+        .querySelectorAll("[data-key]")
+        .forEach(
+          (b) =>
+            (b.hidden =
+              !!b.dataset.key &&
+              !b.textContent
+                .toLowerCase()
+                .includes(e.target.value.toLowerCase())),
+        );
+  const title = global
+    ? "<h2>全局默认与强制约束</h2>"
+    : role
+      ? '<label>角色名<input id="name" maxlength="48" value="' +
+        esc(edit.name || "") +
+        '" placeholder="输入角色名"></label>'
+      : "<h2>" +
+        esc(userLabel(id)) +
+        "</h2><small>" +
+        esc(state.users[id].email || "暂无邮箱") +
+        "</small>";
+  const links = global
+    ? ""
+    : "<details" +
+      (role ? " open" : "") +
+      "><summary>" +
+      (role ? "继承角色" : "分配角色") +
+      '<small id="assigned"></small></summary><div class="links">' +
+      entries(c.roles)
+        .filter(([k]) => k !== id && !state.roleKeys[k].some(locked))
+        .map(
+          ([k, r]) =>
+            '<label><input type="checkbox" data-link="' +
+            esc(k) +
+            '" ' +
+            (edit.roles.includes(k) ? "checked" : "") +
+            ">" +
+            esc(r.name) +
+            "</label>",
+        )
+        .join("") +
+      "</div></details>";
+  $("#subject-title").innerHTML = title;
+  if ($("#name"))
+    $("#name").oninput = () => {
+      edit.name = $("#name").value;
+      simulate();
+    };
+  $("#editor").innerHTML =
+    (links ? '<div id="role-links">' + links + "</div>" : "") +
+    '<div id="app-panes">' +
+    "<h3>应用授权</h3>" +
+    '<div id="app-menu" role="group" aria-label="选择应用"></div>' +
+    state.apps.map(application).join("") +
+    (state.delegated
+      ? ""
+      : '<div class="application" data-app="safety">' +
+        "<h3>安全策略</h3><p>角色冲突时优先开启。关闭清理可能保留 root 会话。</p>" +
+        rows(state.safety) +
+        "</div>") +
+    "</div>";
+  setupApps();
+  target = role ? "sample" : global ? Object.keys(state.users)[0] : id;
+  $("#target").innerHTML =
+    kind === "users"
+      ? ""
+      : '<select aria-label="预览账号">' +
+        (role
+          ? '<option value="sample">仅继承本角色 · 已配对示例</option>'
+          : "") +
+        entries(state.users)
+          .map(
+            ([k, u]) =>
+              '<option value="' + esc(k) + '">' + esc(userLabel(k)) + "</option>",
+          )
+          .join("") +
+        "</select>";
+  if ($("#target select"))
+    $("#target select").onchange = (e) => {
+      target = e.target.value;
+      preview();
+    };
+  simulate();
+}
+let selectedApp = "",
+  allPreview = false,
+  previewKeys = new Set();
+function toggleTool(which, button) {
+  const open = !!button && button.getAttribute("aria-pressed") !== "true";
+  for (const b of document.querySelectorAll("#tools button"))
+    b.setAttribute("aria-pressed", String(open && b === button));
+  for (const key of ["key-admin", "session-admin"])
+    $("#" + key).hidden = !open || which !== key;
+  $("#editor").hidden = $("footer").hidden = $("#result").hidden = open;
+  $(".layout").classList.toggle("tool-open", open);
+  return open;
+}
+function setupApps() {
+  const panes = Array.from(document.querySelectorAll("#editor [data-app]"));
+  const menu = $("#app-menu");
+  const available = panes.map(
+    (p) =>
+      state.apps.find((a) => a.id === p.dataset.app) || {
+        id: "safety",
+        title: "安全策略",
+        fields: state.safety,
+      },
+  );
+  function choose(app) {
+    selectedApp = app.id;
+    picker.value = app.id;
+    previewKeys = new Set(Object.keys(app.fields));
+    for (const pane of panes) pane.hidden = pane.dataset.app !== app.id;
+    for (const b of menu.children)
+      b.setAttribute("aria-pressed", String(b.dataset.pick === app.id));
+    preview();
+  }
+  const picker = document.createElement("select");
+  picker.id = "mobile-app";
+  picker.setAttribute("aria-label", "选择应用");
+  picker.onchange = () => choose(available[picker.selectedIndex]);
+  menu.before(picker);
+  for (const app of available) {
+    picker.add(new Option(app.title, app.id));
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.pick = app.id;
+    b.innerHTML =
+      cubeIcon(
+        app.host
+          ? "server"
+          : app.id === "safety"
+            ? "shield"
+            : appIcon(app.title),
+      ) + esc(app.title.replace("Leaf · ", ""));
+    b.onclick = () => choose(app);
+    menu.append(b);
+  }
+  if (available.length)
+    choose(available.find((a) => a.id === selectedApp) || available[0]);
+}
+$("#view-all").onclick = () => {
+  allPreview = !allPreview;
+  $("#view-all").textContent = allPreview ? "当前应用" : "查看全部";
+  $("#view-all").setAttribute("aria-pressed", String(allPreview));
+  preview();
+};
+function labels(k) {
+  return k in state.access ? ["允许", "拒绝"] : ["开启", "关闭"];
+}
+function rows(group) {
+  const global = kind === "global";
+  return entries(group)
+    .map(([k, label]) => {
+      const v = (global ? edit.defaults : edit.rules)[k];
+      const opts = global ? (state.rootKeys.includes(k) ? [false] : [true, false]) : [undefined, true, false];
+      return (
+        '<div class="row"><span>' +
+        esc(label) +
+        '</span><div class="opts">' +
+        opts
+          .map(
+            (x) =>
+              '<label><input type="radio" name="' +
+              k +
+              '" value="' +
+              x +
+              '" ' +
+              (v === x ? "checked" : "") +
+              "><span>" +
+              (x === undefined ? "继承" : labels(k)[+!x]) +
+              "</span></label>",
+          )
+          .join("") +
+        "</div>" +
+        (global
+          ? '<label><input type="checkbox" data-force="' +
+            k +
+            '" ' +
+            (k in edit.force ? "checked" : "") +
+            ">强制" +
+            labels(k)[+(k in state.access)] +
+            "</label>"
+          : "") +
+        "</div>"
+      );
+    })
+    .join("");
+}
+function preview() {
+  if (!simulation) return;
+  const data =
+    target === "sample" ? simulation.example : simulation.effective[target];
+  const changes = entries(simulation.changed);
+  const names = { ...state.access, ...state.safety };
+  $("#preview").innerHTML =
+    '<div class="impact">生效值变化 · ' +
+    changes.length +
+    " 个账号" +
+    changes
+      .map(
+        ([u, keys]) =>
+          "<p>" +
+          esc(userLabel(u)) +
+          " · " +
+          keys
+            .map(
+              (k) =>
+                names[k] +
+                " → " +
+                labels(k)[+!simulation.effective[u][k].value],
+            )
+            .join("，") +
+          "</p>",
+      )
+      .join("") +
+    "</div>" +
+    entries(data || {})
+      .filter(([k]) => !locked(k) && (allPreview || previewKeys.has(k)))
+      .map(
+        ([k, x]) =>
+          '<details><summary><b class="' +
+          (x.value ? "yes" : "no") +
+          '">' +
+          labels(k)[+!x.value] +
+          "</b>" +
+          names[k] +
+          "<small>" +
+          esc(x.source) +
+          "</small></summary>" +
+          (x.detail.length
+            ? x.detail.map((t) => "<p>" + esc(t) + "</p>").join("")
+            : "<p>没有其他角色设置</p>") +
+          "</details>",
+      )
+      .join("");
+}
+function simulate() {
+  if ($("#assigned")) {
+    const labels = Array.from(
+      document.querySelectorAll("[data-link]:checked"),
+      (input) => input.parentElement.textContent,
+    );
+    $("#assigned").textContent = labels.length
+      ? labels.slice(0, 2).join("、") +
+        (labels.length > 2 ? " 等 " + labels.length + " 项" : "")
+      : "未选择角色";
+  }
+  const n = ++seq;
+  clearTimeout(timer);
+  simulation = null;
+  $("#save").disabled = true;
+  $("#hint").textContent = dirty() ? "正在核对变更…" : "";
+  if (blocked) {
+    $("#hint").textContent = "";
+    $("#preview").textContent = "同步完成后自动预览";
+    return;
+  }
+  $("#preview").textContent = "计算中…";
+  if (kind === "roles" && !edit.name?.trim()) {
+    $("#preview").textContent = "请先输入角色名";
+    return;
+  }
+  timer = setTimeout(async () => {
+    try {
+      const r = await request("preview", { version: state.version, base:state.config.revision, userVersion:state.userVersions[edit.id], edit });
+      if (n !== seq) return;
+      simulation = r;
+      preview();
+      $("#save").disabled = !dirty() || blocked;
+      $("#hint").textContent = dirty()
+        ? "将改变 " + entries(r.changed).length + " 个账号的生效值"
+        : "已保存状态";
+    } catch (e) {
+      if (n === seq) {
+        $("#preview").textContent = e.message;
+        $("#hint").textContent = "预览未通过";
+      }
+    }
+  }, 160);
+}
+$("nav").onclick = (e) => {
+  if (e.target.dataset.tab && discard()) {
+    kind = e.target.dataset.tab;
+    select();
+  }
+};
+$("#choose-account").onclick = () => {
+  const b = $("#choose-account");
+  b.setAttribute(
+    "aria-expanded",
+    String(b.getAttribute("aria-expanded") !== "true"),
+  );
+};
+$("#list").onclick = (e) => {
+  if ("key" in e.target.dataset && discard()) select(e.target.dataset.key);
+};
+$("#editor").oninput = ({ target: t }) => {
+  if (t.id === "mobile-app") return;
+  if (t.dataset.mode) edit.modes[t.dataset.mode] = t.value;
+  else if (t.id === "name") edit.name = t.value;
+  else if (t.dataset.link)
+    edit.roles = edit.roles
+      .filter((k) => state.roleKeys[k].some(locked))
+      .concat(
+        Array.from(
+          document.querySelectorAll("[data-link]:checked"),
+          (x) => x.dataset.link,
+        ),
+      );
+  else if (t.dataset.force) {
+    const k = t.dataset.force;
+    if (t.checked) edit.force[k] = k in state.safety;
+    else delete edit.force[k];
+  } else if (t.value === "undefined") delete edit.rules[t.name];
+  else (edit.rules || edit.defaults)[t.name] = t.value === "true";
+  $("#status").textContent = "";
+  simulate();
+};
+$("#remove").onclick = async () => {
+  if (blocked || busy || !id || kind !== "roles" || !discard()) return;
+  busy = true;
+  $("main").inert = true;
+  try {
+    const body = { version: state.version, base:state.config.revision, edit: { type: "delete", id } };
+    await request("preview", body);
+    if (!confirm("删除未被引用的角色“" + state.config.roles[id].name + "”？"))
+      return;
+    submitted(await request("save", body));
+    id = undefined;
+    original = JSON.stringify(edit);
+    await load();
+  } catch (e) {
+    $("#hint").textContent = e.message;
+  } finally {
+    busy = false;
+    $("main").inert = false;
+  }
+};
+$("#reset").onclick = () => select(id);
+$("#reload").onclick = () => {
+  if (discard()) load();
+};
+$("#save").onclick = async () => {
+  if (
+    blocked || !simulation ||
+    busy ||
+    !dirty() ||
+    !confirm(
+      "保存并下发策略？将改变 " +
+        entries(simulation.changed).length +
+        " 个账号的生效值。已终止的会话或任务无法还原。",
+    )
+  )
+    return;
+  busy = true;
+  $("main").inert = true;
+  try {
+    const r = await request("save", { version: state.version, base:state.config.revision, userVersion:state.userVersions[edit.id], edit });
+    submitted(r);
+    id = r.id;
+    original = JSON.stringify(edit);
+    await load();
+  } catch (e) {
+    $("#hint").textContent = e.message;
+  } finally {
+    busy = false;
+    $("main").inert = false;
+  }
+};
+window.onbeforeunload = (e) => {
+  if (dirty() || (busy && accountDialog.open)) e.preventDefault();
+};
+const accountDialog = $("#account-dialog");
+const accountForm = $("#account-form");
+let pendingAccount;
+const accountLabels = {
+  create: "新建账号",
+  email:"修改邮箱",
+  disable: "禁用账号",
+  enable: "启用账号",
+  archive: "归档删除",
+  restore: "恢复账号",
+};
+function accountControls() {
+  const users = kind === "users";
+  $("#note-edit").hidden = !users || !canEditNote(id);
+  $("#nodes-open").hidden=state.delegated;
+  $("#owner-email").hidden=!users || !state.bindingOwner || !state.emailTargets[state.bindingOwner];
+  $("#owner-email").onclick=()=>openAccount("email",state.bindingOwner);
+  $("#my-note").hidden = !users || state.delegated || !canEditNote(state.actorId);
+  $("#directory-export").hidden = !users;
+  $("#new-account").hidden = !users;
+  $("#archive-list").hidden = !users || state.delegated;
+  $("#archive-list").textContent =
+    "已归档 (" + Object.keys(state.archived).length + ")";
+  const area = $("#account-actions");
+  area.replaceChildren();
+  if (!users || !id) return;
+  const allowed = state.accountActions[id] || [];
+  const active = state.users[id].is_active;
+  if(state.emailTargets[id]) {
+    const button=document.createElement("button");
+    button.textContent="修改邮箱";
+    button.id="change-email";
+    button.onclick=()=>openAccount("email",id);
+    button.type="button";
+    area.append(button);
+  }
+  if (!allowed.length) {
+    area.append(active ? "账号已启用" : "账号已禁用");
+    return;
+  }
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.id = "account-active";
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-label", "账号启用");
+  toggle.setAttribute("aria-checked", String(active));
+  toggle.textContent = active ? "已启用" : "已禁用";
+  toggle.onclick = () => openAccount(active ? "disable" : "enable", id);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.id = "archive-account";
+  remove.textContent = "归档删除";
+  remove.onclick = () => openAccount("archive", id);
+  area.append(toggle, remove);
+  gate();
+}
+function openAccount(action, key) {
+  if (busy || (blocked && action!=="disable") || !discard()) return;
+  if (dirty()) select(id);
+  const person = action === "restore" ? state.archived[key] : state.users[key];
+  const username = person?.username || state.emailTargets[key] || "";
+  pendingAccount = { action, key, version: state.version, username };
+  const needsPassword = action === "create" || action === "restore";
+  const create = action === "create";
+  const listing = action === "list";
+  accountForm.reset();
+  $("#account-submit").disabled = false;
+  $("#account-error").textContent = "";
+  $("#account-title").textContent = listing
+    ? "已归档账号"
+    : accountLabels[action] + (username ? " · " + username : "");
+  $("#account-help").textContent = {
+    email:"验证新邮箱后，用户需要重新登录。业务账号邮箱保持原值。",
+    create:
+      "新账号默认获得 IAM 普通身份。",
+    disable:
+      "立即停止访问，保留角色、授权和 SSH 公钥。已终止的任务无法恢复。",
+    enable:
+      "重新登录后按当前授权访问。",
+    archive:
+      "归档会禁用账号并清除角色、授权和 SSH 公钥。仅超级管理员可恢复账号。输入用户名确认。",
+    restore:
+      "保留原身份，仅恢复 IAM 普通权限。重设密码后需单独启用账号。",
+    list: "恢复后需单独启用账号。",
+  }[action];
+  const fields = $("#account-fields");
+  fields.replaceChildren();
+  if (listing) {
+    const rows = entries(state.archived);
+    if (!rows.length) fields.textContent = "暂无归档账号";
+    for (const [uid, row] of rows) {
+      const line = document.createElement("div"),
+        btn = document.createElement("button");
+      line.className = "archived-row";
+      btn.type = "button";
+      btn.textContent = "恢复";
+      btn.onclick = () => openAccount("restore", uid);
+      line.append(row.username, btn);
+      fields.append(line);
+    }
+  }
+  if (create)
+    fields.innerHTML =
+      '<label>用户名<input name="username" required minlength="3" maxlength="31" pattern="[a-z][a-z0-9_\\-]{2,30}" placeholder="小写字母开头，可含数字、短横线和下划线" autocomplete="off"></label><label>名称（可选）<input name="name" maxlength="64" autocomplete="off"></label>';
+  if(create || action==="email"){
+    fields.insertAdjacentHTML("beforeend",'<label>Cube ID 邮箱<input type="email" name="email" required maxlength="254" autocomplete="off"></label><button type="button" id="send-email">发送验证码</button><label>邮箱验证码<input required name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code"></label>');
+    const send=$("#send-email");
+    send.onclick=async()=>{
+      const inputs=accountForm.elements;
+      if((create&&!inputs.username.reportValidity())||!inputs.email.reportValidity())return;
+      send.disabled=true;
+      try{
+        await request("email-code",{target:create?"new:"+inputs.username.value:key,email:inputs.email.value});
+        $("#account-error").textContent="已发送，有效期 10 分钟。";
+      }catch(e){$("#account-error").textContent=e.message}
+      finally{send.disabled=false}
+    };
+  }
+  if (needsPassword)
+    fields.insertAdjacentHTML(
+      "beforeend",
+      "<label>" +
+        (create ? "初始密码" : "新密码") +
+        '<input type="password" name="password" required minlength="12" maxlength="128" autocomplete="new-password" placeholder="至少 12 位"></label><label>确认密码<input type="password" required name="repeat" autocomplete="new-password"></label>',
+    );
+  if (action === "archive")
+    fields.innerHTML =
+      '<label>确认用户名<input required name="confirm" autocomplete="off"></label>';
+  $("#account-submit").hidden = listing;
+  $("#account-submit").textContent = accountLabels[action] || "";
+  $("#account-submit").className = ["disable", "archive"].includes(action)
+    ? "danger"
+    : "";
+  if (!accountDialog.open) accountDialog.showModal();
+  (fields.querySelector("input") || $("#account-cancel")).focus();
+}
+$("#new-account").onclick = () => openAccount("create");
+$("#archive-list").onclick = () => openAccount("list");
+$("#account-cancel").onclick = () => accountDialog.close();
+accountDialog.oncancel = (e) => {
+  if (busy) e.preventDefault();
+};
+accountDialog.onclose = () => {
+  if (accountDialog.open) return;
+  accountForm.reset();
+  $("#account-fields").replaceChildren();
+  pendingAccount = null;
+};
+accountForm.addEventListener("invalid", (event) => {
+  $("#account-error").textContent = event.target.validationMessage;
+}, true);
+accountForm.oninput = () => { if (!busy) $("#account-error").textContent = ""; };
+
+async function reconcileCreation(username) {
+  // Never replay a password-bearing request when its response was lost.
+  const notice = $("#account-error");
+  notice.textContent = "未收到创建回执，正在核对账号列表…";
+  for (let n = 0; n < 3; n++) {
+    try {
+      const fresh = await request("state", {personal:false, node:null}, AbortSignal.timeout(12000));
+      const found = entries(fresh.users).find(([, row]) => row.username === username);
+      if (found) {
+        id = found[0];
+        accountDialog.close();
+        await load(username + " 已在账号列表中，请核对权限与生效回执。");
+        return;
+      }
+      const progress = await request("sync-status", {}, AbortSignal.timeout(10000));
+      if (!progress.recovery && !progress.mine && n > 0) {
+        notice.textContent = "尚未查到该账号。请确认网络后重新提交。";
+        return;
+      }
+    } catch { /* keep the form locked until the result is known */ }
+    await new Promise(resolve => setTimeout(resolve, 1200));
+  }
+  pendingAccount.uncertain = true;
+  $("#account-submit").disabled = true;
+  notice.textContent = "暂时无法核实创建结果。请关闭窗口并刷新账号列表，核实后再操作。";
+}
+
+accountForm.onsubmit = async (event) => {
+  event.preventDefault();
+  if (busy || !pendingAccount || pendingAccount.action === "list" || $("#account-submit").disabled) return;
+  if (blocked && pendingAccount.action !== "disable") {
+    $("#account-error").textContent = "请等待当前事务完成。";
+    return;
+  }
+  const { action, key, username, version } = pendingAccount;
+  const values = Object.fromEntries(new FormData(accountForm));
+  if (values.password !== values.repeat) {
+    $("#account-error").textContent = "两次输入的密码不一致。";
+    return;
+  }
+  delete values.repeat;
+  const body = { action, version, ...values };
+  if (action !== "create") {
+    body.id = key;
+    body.confirm = values.confirm ?? username;
+  }
+  busy = true;
+  $("#account-fields").inert = true;
+  $("#account-cancel").disabled = $("#account-submit").disabled = true;
+  const slow = setTimeout(() => {
+    $("#account-error").textContent = "目录仍在处理，请等待回执，无需重复提交。";
+  }, 6000);
+  $("#account-error").textContent = "正在提交…";
+  try {
+    const result = await request("account", body, AbortSignal.timeout(65000));
+    clearTimeout(slow);
+    accountDialog.close();
+    if(result.pending) {
+      await load("目录操作正在恢复 · "+result.operation.slice(0,8));
+      return;
+    }
+    submitted(result);
+    id = action === "archive" ? undefined : result.id;
+    await load(
+      result.username +
+        " · " +
+        accountLabels[action] +
+        "已提交。" +
+        (action === "restore" ? "请复核权限后单独启用。" : ""),
+    );
+  } catch (err) {
+    clearTimeout(slow);
+    $("#account-submit").disabled = false;
+    if (action === "create" && (!err.status || err.status >= 500)) {
+      await reconcileCreation(values.username);
+    } else {
+      $("#account-error").textContent = err.message;
+    }
+  } finally {
+    $("#account-fields").inert = false;
+    $("#account-cancel").disabled = false;
+    busy = false;
+  }
+};
+
+const userMenu = $(".user-menu");
+document.addEventListener("click", (e) => {
+  if (!userMenu.contains(e.target)) userMenu.open = false;
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") userMenu.open = false;
+});
+
+let refreshAfterSync = false;
+let blocked = true, progressTimer, pollId = 0, waitingFor = 0;
+const steps = ["已提交","同步中","同步完成","已生效"];
+function drawSteps(stage, conditional=false) {
+  $("#steps").innerHTML = steps.map((label,i) =>
+    '<span class="'+(i<stage?"passed":"")+'" '+(i===stage-1?'aria-current="step"':'')+'>'+(conditional && i===3?"有条件生效":label)+'</span>').join("");
+}
+function gate(){
+  $("#editor").inert = blocked;
+  $("#subject-title").inert = blocked;
+  if(blocked) $("#save").disabled=true;
+  if (accountDialog.open && pendingAccount && !busy && pendingAccount.action !== "disable")
+    $("#account-submit").disabled = blocked || !!pendingAccount.uncertain;
+  for(const button of document.querySelectorAll("#change-email,#owner-email,#remove,#archive-account,#new-account,#archive-list,#account-active[aria-checked=false]")) {
+    button.disabled=blocked;
+  }
+}
+function submitted(result) {
+  ++pollId;
+  clearTimeout(progressTimer);
+  refreshAfterSync=true;
+  waitingFor=result.revision;
+  blocked=true;
+  gate();
+  $("#delivery-version").textContent="版本 "+waitingFor;
+  $("#delivery-note").textContent="";
+  $("#receipts").textContent="等待回执";
+  drawSteps(1);
+}
+async function monitor() {
+  clearTimeout(progressTimer);
+  const token=++pollId;
+  let delay=1000;
+  try {
+    const r=await request("sync-status");
+    if(token!==pollId) return;
+    const wasBlocked=blocked;
+    if(waitingFor<=r.effective) waitingFor=0;
+    const pending = !!(r.recovery || r.mine || waitingFor);
+    if (pending) refreshAfterSync = true;
+    // A protected group may change during delivery, after save returned its snapshot.
+    // Only replace a clean editor, and keep the gate closed until it is current.
+    if (!pending && refreshAfterSync && edit && !dirty() && !accountDialog.open) {
+      const fresh = await request("state");
+      if (token !== pollId) return;
+      if (!dirty() && !accountDialog.open) {
+        if (fresh.personal || fresh.delegated !== state.delegated) return location.reload();
+        state = fresh;
+        $("#rev").textContent = "版本 " + state.config.revision + " · 上次由 " + state.config.actor + " 保存 · 当前登录 " + state.username;
+        select(id);
+      }
+    }
+    if (!pending) refreshAfterSync = false;
+    blocked = pending;
+    const waiting=r.rows.filter(x=>!["ok","conditional"].includes(x.result));
+    $("#delivery-version").textContent="版本 "+r.revision;
+    drawSteps(r.stage,r.conditional);
+    $("#delivery-note").textContent=r.recovery?"目录事务恢复中":
+      r.conditional ? r.cleanup.join("、")+" · 进程退出超时，后台继续清理"+(waiting.length?" · 另有待确认项":"") :
+      r.rows.some(x=>x.result==="draining") ? "等待进程退出，满 60 秒后可有条件生效" :
+      waiting.length ? (r.stage===4?"当前有":"还有")+waiting.length+" 项待确认" :
+      r.stage===4?"查看回执":"正在复核";
+    const labels={conditional:"有条件生效 · 继续清理",draining:"等待进程退出",ok:"已确认",pending:"等待确认",failed:"失败，重试中",offline:"离线"};
+    $("#receipts").innerHTML=r.rows.map(x=>'<div><span>'+esc(x.title)+'</span><small>'+ (x.revision?'v'+esc(x.revision)+' · ':'')+labels[x.result]+'</small></div>').join("");
+    const actions={policy:"策略",create:"创建",email:"邮箱",enable:"启用",disable:"禁用",archive:"归档",restore:"恢复",maintain:"进入维护"};
+    $("#operations").innerHTML=(r.history||[]).slice(0,8).map(x=>'<div><span>'+esc(x.actor)+' · '+actions[x.action]+' '+esc(x.subject)+'</span><small>'+esc(x.id.slice(0,8))+' · '+(x.phase==="cancelled"?"已取消":x.phase!=="saved"?"处理中":"v"+x.revision+(x.revision<=r.effective?(x.confirmed && x.confirmed!==x.revision?" 随 v"+x.confirmed+" 生效":x.conditional?" 有条件生效":" 已生效"):" 同步中"))+'</small></div>').join("");
+    gate();
+    if (wasBlocked && !blocked && edit && !simulation) simulate();
+    if (blocked) delay=500;
+    if(!blocked && r.stage===4 && !r.conditional) delay=$("#delivery").open?4000:12000;
+  } catch(e) {
+    $("#delivery-note").textContent="回执暂不可用，正在重试";
+  } finally {
+    if(token===pollId) progressTimer=setTimeout(monitor,delay);
+  }
+}
+$("#delivery").ontoggle=()=>{if(state && !state.personal)monitor()};
+load();
+
+const notes = $("#notes");
+const noteUser = $("#note-user");
+const noteValue = $("#note-value");
+const noteStatus = $("#note-status");
+function canEditNote(key) {
+  return !!state.directory[key] && (!state.delegated ||
+    (key !== state.actorId && !state.reserved.includes(key) && !state.superusers.includes(key)));
+}
+function noteOptions(key) {
+  noteUser.replaceChildren(...entries(state.directory)
+    .filter(([uid]) => canEditNote(uid))
+    .sort(([,a],[,b]) => a.username.localeCompare(b.username))
+    .map(([uid]) => new Option(userLabel(uid), uid)));
+  noteUser.value = key;
+  noteValue.value = state.directory[key].note;
+  noteValue.dataset.rev = state.directory[key].revision;
+  noteStatus.textContent = "";
+}
+function openNote(key) {
+  if (!canEditNote(key)) return;
+  noteOptions(key);
+  notes.showModal();
+  noteValue.focus();
+}
+$("#note-edit").onclick = () => openNote(id);
+$("#my-note").onclick = () => openNote(state.actorId);
+noteUser.onchange = () => noteOptions(noteUser.value);
+$("#note-close").onclick = () => notes.close();
+$("#note-save").onclick = async () => {
+  const key = noteUser.value;
+  notes.inert = true;
+  try {
+    const result = await request("note", {
+      id: key, note: noteValue.value, revision: Number(noteValue.dataset.rev),
+    });
+    Object.assign(state.directory[key], result);
+    noteOptions(key);
+    noteStatus.textContent = "已保存";
+    // Keep any unsaved role edits intact.
+    for (const b of document.querySelectorAll("#list [data-key]")) {
+      if (b.dataset.key !== key) continue;
+      b.textContent = userLabel(key) + (state.users[key].is_active ? "" : " · 禁用");
+    }
+    if (id === key && kind === "users") {
+      $("#subject-title h2").textContent = userLabel(id);
+      $("#choose-account").textContent = "选择账号 · " + userLabel(id);
+    }
+    if (simulation) preview();
+  } catch (e) {
+    noteStatus.textContent = e.message;
+  } finally {
+    notes.inert = false;
+  }
+};
+$("#directory-export").onclick = async (e) => {
+  const button = e.currentTarget;
+  button.disabled = true;
+  try {
+    const {xlsx} = await request("export-directory");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(xlsx), c => c.charCodeAt(0))],
+      {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+    link.download = "Cube-ID-用户表.xlsx";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  } catch (err) {
+    $("#status").textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+
+const nodeLabels={cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",rotate:"等待轮换凭据",update:"等待更新组件"};
+const nodeOps={cancel:"取消本次接入",publish:"开通外网 SSH",unpublish:"撤下外网 SSH",ticket:"重新签发令牌",enable:"确认启用",maintain:"进入维护",disable:"停用",detach:"解除接入",archive:"归档",retry:"重试",rotate:"轮换凭据",update:"更新组件"};
+let nodePoll,nodeBusy=false;
+async function nodes(data={op:"list"}) {
+  if(nodeBusy)return;
+  clearTimeout(nodePoll);
+  nodeBusy=true;
+  $("#nodes-register").inert=$("#node-cards").inert=true;
+  try{
+    const out=await request("nodes",data);
+    if(out.token){
+      $("#join-code").hidden=false;
+      $("#join-token").value=out.token;
+      $("#join-code").dataset.node=out.id;
+      $("#nodes-register").reset();
+    }
+    if(out.revision) submitted(out);
+    if(data.op!=="list")$("#node-error").textContent="";
+    const {items,events,occupant,joinOps}=out.items?out:await request("nodes",{op:"list"});
+    const current=items.find(x=>x.id===occupant);
+    $("#nodes-register button").disabled=blocked||!!occupant;
+    $("#node-occupant").textContent=current?
+      current.title+" · "+nodeLabels[current.phase]+"，完成后可接入下一台。":"";
+    for(const input of $("#nodes-register").querySelectorAll("input"))input.disabled=!!occupant;
+    $("#node-cards").innerHTML=items.map(r=>{
+      const ops=({cancelled:["ticket"],publish:["unpublish"],ticket:["ticket"],failed:/^(enable|disable|maintain|detaching|rotate|publish|unpublish) \//.test(r.detail)?["retry"]:["retry","ticket"],ready:["enable","disable"],active:["maintain","disable"],maintenance:["enable","disable","rotate","update"],disabled:["enable","detach"],detached:["archive","ticket"],archived:["ticket"]})[r.phase]||[];
+      if(r.canCancel)ops.push("cancel");
+      if(r.phase==="active")ops.push(r.wan?"unpublish":"publish");
+      if(r.wan&&(r.phase==="maintenance"||(r.phase==="failed"&&r.detail.startsWith("publish / "))))ops.push("unpublish");
+      const hint = r.phase==="ticket"&&!r.valid?(r.detail||"令牌已过期，请重新签发"):({prepared:"在节点继续执行 python3 /root/cube-join.py",update:"在节点执行安装命令更新组件",installing:"如执行中断，在节点重新运行安装命令"})[r.phase]||"";
+      return '<section><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong><p>'+esc(r.ip)+(r.wan?" · server"+esc(r.id.slice(1))+"-test.external.example.org":"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
+        ops.map(op=>'<button type="button" data-node="'+esc(r.id)+'" data-epoch="'+r.epoch+'" data-op="'+op+'" '+(blocked||(occupant&&r.id!==occupant&&joinOps.includes(op))?'disabled':'')+'>'+(op==='cancel'&&r.phase==='cancel_failed'?'重试撤销':nodeOps[op])+'</button>').join("")+'</section>';
+    }).join("")||"暂无新接入记录";
+    $("#node-events").innerHTML=events.map(x=>'<p>'+esc([x.stamp,x.node,x.actor,nodeLabels[x.phase],x.detail].join(' · '))+'</p>').join("");
+    if(!items.some(x=>x.phase==="ticket"&&x.valid&&x.id===$("#join-code").dataset.node)){$("#join-code").hidden=true;$("#join-token").value=""}
+  }catch(e){$("#nodes-register button").disabled=true;$("#node-cards").replaceChildren();$("#node-error").textContent=e.message}
+  finally{
+    nodeBusy=false;
+    $("#nodes-register").inert=$("#node-cards").inert=false;
+    if($("#nodes-dialog").open)nodePoll=setTimeout(()=>nodes(),3500);
+  }
+}
+$("#nodes-open").onclick=()=>{$("#nodes-dialog").showModal();nodes()};
+$("#nodes-close").onclick=()=>$("#nodes-dialog").close();
+$("#nodes-dialog").onclose=()=>{clearTimeout(nodePoll);$("#join-token").value="";$("#join-code").hidden=true};
+$("#nodes-register").onsubmit=e=>{e.preventDefault();if(blocked||$("#nodes-register button").disabled)return;nodes({op:"register",...Object.fromEntries(new FormData(e.target))})};
+$("#node-cards").onclick=e=>{
+  const {node:id,epoch,op}=e.target.dataset;
+  if(id&&confirm(nodeOps[op]+" · "+id+"？"+(op==="cancel"?"仅撤销 IAM 侧接入，目标机上的安装和文件会保留。":"")))nodes({op,id,epoch:Number(epoch)});
+};

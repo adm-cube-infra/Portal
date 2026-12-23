@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+cd /root/lab/pre-portal-pg
+umask 077
+for role in cube-policy cube-check cube-roles root; do
+  if ! runuser -u postgres -- psql -Atc "select 1 from pg_roles where rolname='$role'"|grep -qx 1;then runuser -u postgres -- createuser --no-superuser --no-createdb --no-createrole "$role";fi
+done
+db="rehearsal_$$"
+work=$(mktemp -d /var/tmp/cube-import.XXXXXX)
+runuser -u postgres -- createdb "$db"
+trap 'runuser -u postgres -- dropdb "$db"; find "$work" -depth -delete' EXIT
+tar -xzf baseline.tgz -C "$work" var/lib/cube-policy var/lib/cube-links
+cp import.py schema.sql "$work/"
+chown -R postgres:postgres "$work"
+runuser -u postgres -- python3 "$work/import.py" "$work/var/lib" "$db"
+runuser -u postgres -- pg_dump -Fc "$db" > rehearsal.dump
+runuser -u postgres -- dropdb "$db"
+runuser -u postgres -- createdb "$db"
+runuser -u postgres -- pg_restore -e -d "$db" <rehearsal.dump
+runuser -u cube-policy -- psql -d "$db" -Atc 'select count(*) from revisions; select revision from ready_policy'
+chmod 711 "$work"
+cp -r policy database "$work"/
+chmod -R a+rX "$work/policy" "$work/database"
+runuser -u cube-policy -- env CUBE_PORTAL_DSN="dbname=$db" python3 "$work/database/verify.py"

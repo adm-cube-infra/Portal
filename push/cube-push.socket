@@ -1,0 +1,9 @@
+[Unit]
+Description=Local Cube ID change signals from nginx
+Before=nginx.service
+[Socket]
+ListenDatagram=/run/cube-notify.sock
+SocketGroup=www-data
+SocketMode=0620
+[Install]
+WantedBy=sockets.target

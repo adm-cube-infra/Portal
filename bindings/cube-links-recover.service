@@ -1,0 +1,7 @@
+[Unit]
+Description=Recover an interrupted Cube SSH identity change
+After=sssd.service
+ConditionPathExists=/var/lib/cube-bindings/undo
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cube-links-node --recover

@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+cd /root/lab
+umask 077
+install -m644 edge/replica.py /usr/local/lib/cube-edge.py
+mkdir -p guard/edge
+python3 - <<'PY'
+import json,secrets
+from pathlib import Path
+d=Path("guard/edge")
+key=d/"push"
+if not key.exists():key.write_text(secrets.token_hex(32))
+clients=json.loads(Path("guard/slo-clients").read_bytes())
+clients.pop("console")
+opts=dict(site="web-m",push=key.read_text())
+ip="192.0.2.229"
+(d/"receiver").write_text(json.dumps(dict(**opts,clients=clients,bind=ip,port=9444,logout="https://"+ip+"/edge-end")))
+if not (d/"sender").exists():(d/"sender").write_text(json.dumps(dict(targets=[dict(**opts,url="https://"+ip+":9444/snapshot",apps=["ai","overleaf","usage"])])))
+PY
+getent passwd cube-edge >/dev/null || useradd -r -M -s /usr/sbin/nologin cube-edge
+for name in edge delivery;do
+ f=/etc/systemd/system/cube-$name.service
+ cat >"$f" <<EOF
+[Unit]
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-edge.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+Restart=always
+RestartSec=2
+UMask=0077
+EOF
+ if [[ $name == edge ]];then
+ cat >>"$f" <<EOF
+User=cube-edge
+StateDirectory=cube-edge
+StateDirectoryMode=0755
+LoadCredential=config:/root/lab/guard/edge/receiver
+LoadCredential=cert:/root/lab/tls.crt
+LoadCredential=key:/root/lab/tls.key
+EOF
+ else
+ cat >>"$f" <<EOF
+User=cube-check
+RuntimeDirectory=cube-delivery
+LoadCredential=config:/root/lab/guard/edge/sender
+EOF
+ fi
+ printf '[Install]\nWantedBy=multi-user.target\n' >>"$f"
+ chmod 644 "$f"
+done
+systemctl daemon-reload
+systemctl enable cube-edge cube-delivery
+systemctl restart cube-edge cube-delivery
+for n in {1..30};do if test -f /run/cube-delivery/web-m;then break;fi;sleep 1;done
+cat /run/cube-delivery/web-m
+test -S /var/lib/cube-edge/local/slo.sock

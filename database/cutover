@@ -1,0 +1,37 @@
+#!/bin/bash
+# M only. Keep both pre-cutover stores until all acceptance checks have passed.
+set -euo pipefail
+cd /root/lab/pre-portal-pg
+umask 077
+test ! -e final.tgz
+sha256sum -c SHA256SUMS
+runuser -u postgres -- createdb cube_portal
+runuser -u postgres -- psql -v ON_ERROR_STOP=1 -c 'REVOKE ALL ON DATABASE cube_portal FROM PUBLIC; GRANT CONNECT ON DATABASE cube_portal TO "cube-policy","root","cube-check","cube-roles"'
+work=$(mktemp -d /var/tmp/cube-final.XXXXXXXX)
+trap 'find "$work" -depth -delete' EXIT
+units=(cube-policy cube-links-cleanup.timer cube-links.socket cube-push.socket cube-push cube-roles.timer cube-check)
+rollback(){
+  trap - ERR
+  if test -e final.tgz;then tar -xzf final.tgz -C / usr/local/lib;fi
+  systemctl start "${units[@]}"
+}
+trap rollback ERR
+systemctl stop "${units[@]}"
+systemctl stop cube-roles.service cube-links-cleanup.service
+test -z "$(systemctl list-units 'cube-links@*' --state=running --no-legend)"
+tar -C / -czf final.tmp var/lib/cube-policy var/lib/cube-links usr/local/lib/cube-policy usr/local/lib/cube-links usr/local/lib/cube-hub.py
+mv final.tmp final.tgz
+tar -xzf final.tgz -C "$work" var/lib
+cp database/{import.py,schema.sql} "$work/"
+chown -R postgres:postgres "$work"
+runuser -u postgres -- python3 "$work/import.py" "$work/var/lib" cube_portal
+runuser -u postgres -- pg_dump -Fc cube_portal >final.dump
+sha256sum final.tgz final.dump > FINALSUMS
+install -m644 policy/{engine,operations,storage,rollout,lifecycle,console,personal}.py /usr/local/lib/cube-policy/
+install -m644 bindings/bridge.py /usr/local/lib/cube-links/bridge.py
+install -m644 push/hub.py /usr/local/lib/cube-hub.py
+systemctl start cube-roles
+systemctl start "${units[@]}"
+sleep 3
+systemctl is-active cube-policy cube-check cube-push cube-links.socket
+curl -fsS --unix-socket /var/lib/cube-check/status.sock http://localhost/_revision

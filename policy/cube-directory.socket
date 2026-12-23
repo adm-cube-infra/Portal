@@ -1,0 +1,9 @@
+[Unit]
+Description=Cube ID account lifecycle
+[Socket]
+ListenStream=/run/cube-directory.sock
+Accept=yes
+SocketUser=cube-policy
+SocketMode=0600
+[Install]
+WantedBy=sockets.target

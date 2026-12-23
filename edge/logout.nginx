@@ -1,0 +1,17 @@
+location = /edge-end {
+    access_log off;
+    if ($request_method != POST) { return 405; }
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_pass http://unix:/var/lib/cube-check/slo.sock:/slo/logout;
+}
+
+# The session service checks the bearer and authorizes the requested operation.
+location ~ ^/portal-slo/(check|list|logout)$ {
+    access_log off;
+    if ($request_method != POST) { return 405; }
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    rewrite ^/portal-slo/(.*)$ /slo/$1 break;
+    proxy_pass http://unix:/var/lib/cube-check/slo.sock;
+}

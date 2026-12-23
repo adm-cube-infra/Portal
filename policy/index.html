@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="icon" href="/static/cube/cube.svg" />
+  <title>个人中心 · Cube ID</title>
+  <script src="/ui.js"></script>
+  <link rel="stylesheet" href="/style.css" />
+  <script src="/personal.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/bindings.js" defer></script>
+  <header>
+    <a class="brand" href="/" data-icon="cube">Cube ID</a>
+    <div class="top-nav">
+      <a href="/" id="my-link">个人中心</a
+      ><a href="/admin/" id="manage-link" hidden>授权管理</a
+      >
+    </div>
+    <div class="themes" role="group" aria-label="外观"></div>
+    <details class="user-menu">
+      <summary aria-label="账户菜单" data-icon="user"></summary>
+      <div>
+        <a href="/if/user/settings">Cube ID 账号设置</a
+        ><a href="/if/flow/default-invalidation-flow/">退出当前登录</a>
+      </div>
+    </details>
+  </header>
+  <p id="status" role="status">正在加载 Cube ID…</p>
+  <section id="denied" aria-labelledby="denied-title" hidden>
+    <h1 id="denied-title">个人中心</h1>
+    <p>你可以在应用中心查看已获授权的服务。</p>
+    <a href="/if/user/">返回应用中心</a>
+  </section>
+  <div id="workspace" hidden>
+    <aside id="personal-nav" aria-label="个人中心"></aside>
+    <div class="personal-content">
+      <div id="mine" hidden></div>
+      <template id="pattern"
+        ><svg
+          class="motif"
+          viewBox="0 0 380 140"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.3"
+          stroke-linejoin="round"
+        >
+          <defs>
+            <g id="cell">
+              <path
+                d="M0 0 35 19 35 59 0 78 -35 59 -35 19Z"
+                fill="currentColor"
+                fill-opacity=".06"
+              />
+              <path d="M-35 19 0 38 35 19 M0 38V78" />
+            </g>
+          </defs>
+          <g opacity=".32">
+            <use href="#cell" x="190" y="11" />
+            <use href="#cell" x="260" y="11" />
+            <use href="#cell" x="225" y="70" />
+            <use href="#cell" x="155" y="70" />
+            <use href="#cell" x="295" y="70" />
+            <use href="#cell" x="330" y="11" />
+          </g>
+          <g opacity=".7">
+            <use href="#cell" x="225" y="30" />
+            <path
+              d="M225 30 260 49 225 68 190 49Z"
+              fill="currentColor"
+              fill-opacity=".23"
+            />
+          </g>
+          <path
+            d="M155 30 105 57H0M295 30 344 3H380M120 89 72 115H30M330 89 370 111H380"
+            opacity=".36"
+          />
+          <circle cx="105" cy="57" r="3.5" fill="currentColor" />
+          <circle cx="72" cy="115" r="3.5" fill="currentColor" /></svg
+      ></template>
+      <div id="web-sessions" hidden></div>
+      <div id="profile" hidden></div>
+    </div>
+  </div>
+  <dialog id="notes">
+    <div class="bar"><h2>用户备注</h2><button id="note-close">关闭</button></div>
+    <label>账号<select id="note-user"></select></label>
+    <label>备注<input id="note-value" maxlength="256" autocomplete="off"></label>
+    <div class="bar"><small id="note-status" role="status"></small><button id="note-save">保存备注</button></div>
+  </dialog>
+  <dialog id="bindings"></dialog>
+  <dialog id="nodes-dialog">
+    <div class="bar"><h2>计算节点接入</h2><button type="button" id="nodes-close">关闭</button></div>
+    <form id="nodes-register">
+      <label>节点名称<input name="title" required maxlength="32" placeholder="计算节点 3"></label>
+      <label>内网 IPv4<input name="ip" required placeholder="192.0.2.126"></label>
+      <button disabled>登记节点</button>
+    </form>
+    <p role="status" id="node-occupant"></p>
+    <div id="join-code" hidden><h3>在节点上以 root 执行</h3>
+      <pre>python3 -c 'import urllib.request as u;u.urlretrieve("https://portal-test.internal.example.org/join/install.py","/root/cube-join.py")' &amp;&amp; python3 /root/cube-join.py</pre>
+      <label>一次性令牌 · 20 分钟有效<input readonly id="join-token"></label></div>
+    <p role="status" id="node-error"></p><div id="node-cards"></div><details><summary>接入记录</summary><div id="node-events"></div></details>
+  </dialog>
+  <main hidden>
+    <div class="bar">
+      <h1>角色与策略</h1>
+      <small id="rev"></small><button id="nodes-open" hidden>计算节点接入</button><button id="owner-email" hidden>修改 akadmin 邮箱</button><button id="my-note" hidden>我的备注</button><button id="directory-export">导出用户表</button><button id="bindings-open" hidden>身份关联</button><button id="reload">重新载入</button>
+    </div>
+    <details id="delivery">
+      <summary><strong id="delivery-version">同步状态</strong>
+        <span id="steps" aria-live="polite"></span>
+        <span id="delivery-note"></span>
+      </summary>
+      <div id="receipts"></div>
+      <div id="operations"></div>
+    </details>
+    <div class="layout">
+      <aside>
+        <nav></nav>
+        <button id="new-account" hidden>＋ 新建账号</button>
+        <button id="archive-list" hidden>已归档</button>
+        <button id="choose-account" aria-expanded="false"></button>
+        <div id="list"></div>
+      </aside>
+      <section id="edit-panel">
+        <div class="identity">
+          <div id="subject-title"></div>
+          <button id="note-edit" hidden>编辑备注</button><div id="account-actions"></div>
+        </div>
+        <div id="tools"></div>
+        <div id="editor"></div>
+        <div id="key-admin"></div>
+        <div id="session-admin"></div>
+        <footer>
+          <span id="hint" aria-live="polite"></span
+          ><button id="remove" hidden>删除角色</button
+          ><button id="reset">还原</button
+          ><button id="save" disabled>保存变更</button>
+        </footer>
+      </section>
+      <section id="result">
+        <div class="bar">
+          <h2>最终生效预览</h2>
+          <button id="view-all" aria-pressed="false">查看全部</button>
+        </div>
+        <div id="target"></div>
+        <div id="preview"></div>
+      </section>
+    </div>
+  </main>
+  <div class="site-foot" role="contentinfo">
+    <span data-icon="cube">ADM Cube</span><span>Cube ID · 身份与访问管理</span>
+  </div>
+  <dialog id="account-dialog" aria-labelledby="account-title">
+    <form method="dialog" id="account-form">
+      <h2 id="account-title"></h2>
+      <p id="account-help"></p>
+      <div id="account-fields"></div>
+      <p id="account-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="account-cancel" type="button">取消</button>
+        <button id="account-submit" type="submit"></button>
+      </div>
+    </form>
+  </dialog>
+</html>

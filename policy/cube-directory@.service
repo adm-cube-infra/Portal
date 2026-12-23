@@ -1,0 +1,12 @@
+[Unit]
+Description=Cube ID directory transaction
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-policy/directory_bridge.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RuntimeMaxSec=45

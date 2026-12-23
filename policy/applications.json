@@ -1,0 +1,98 @@
+[
+  {
+    "id": "c1",
+    "externalMode": "separate",
+    "title": "计算节点 1",
+    "host": "192.0.2.195",
+    "gid": 31101,
+    "dns": "server1",
+    "watch": "1",
+    "usageGid": 31121,
+    "usageLabel": "Lab-Compute-1",
+    "legacyIndex": 1
+  },
+  {
+    "id": "c2",
+    "externalMode": "separate",
+    "title": "计算节点 2",
+    "host": "192.0.2.159",
+    "gid": 31102,
+    "dns": "server2",
+    "watch": "2",
+    "usageGid": 31122,
+    "usageLabel": "Lab-Compute-2",
+    "legacyIndex": 2
+  },
+  {
+    "id": "m",
+    "externalMode": "separate",
+    "title": "管理节点",
+    "host": "192.0.2.229",
+    "gid": 31103,
+    "protected": true,
+    "dns": "management"
+  },
+  {
+    "id": "ai",
+    "externalMode": "follow",
+    "title": "Cube AI",
+    "group": "cube-ai",
+    "adminGroup": "cube-ai-admins",
+    "links": {
+      "打开 AI": "https://ai-test.internal.example.org/sign-in?via=cube"
+    },
+    "rootRole": true,
+    "binding": "ai",
+    "port": 3000,
+    "access": true
+  },
+  {
+    "id": "overleaf",
+    "externalMode": "follow",
+    "title": "Leaf · Overleaf",
+    "group": "cube-overleaf",
+    "adminGroup": "cube-overleaf-admins",
+    "links": {
+      "打开 Leaf": "https://overleaf-test.internal.example.org/oidc/login"
+    },
+    "binding": "overleaf",
+    "notifyUnit": "cube-overleaf-notify.service",
+    "port": 8081,
+    "access": false
+  },
+  {
+    "id": "usage",
+    "externalMode": "follow",
+    "title": "Cube Usage",
+    "group": "cube-usage",
+    "adminGroup": "cube-usage-admins",
+    "links": {
+      "打开集群台账": "https://usage-test.internal.example.org/auth/cube"
+    },
+    "binding": "usage",
+    "port": 14885,
+    "access": true
+  },
+  {
+    "id": "bmc",
+    "externalMode": "off",
+    "title": "BMC",
+    "group": "cube-bmc-admins",
+    "reserved": true,
+    "protected": true,
+    "hint": "预留管理资格，尚未连接硬件"
+  },
+  {
+    "id": "iam",
+    "externalMode": "follow",
+    "title": "Cube IAM",
+    "group": "cube-iam",
+    "adminGroup": "cube-iam-admins",
+    "gid": 31104,
+    "hint": "普通用户查看本人授权，管理员可为其他账号分配业务权限",
+    "rootRole": true,
+    "port": 9000,
+    "access": true,
+    "dns": "id"
+  }
+]

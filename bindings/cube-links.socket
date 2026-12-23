@@ -1,0 +1,9 @@
+[Unit]
+Description=Cube ID private account linking
+[Socket]
+ListenStream=/run/cube-links.sock
+Accept=yes
+SocketUser=cube-policy
+SocketMode=0600
+[Install]
+WantedBy=sockets.target

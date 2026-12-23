@@ -1,0 +1,8 @@
+[Unit]
+Description=Check for interrupted Cube SSH changes
+[Timer]
+OnBootSec=10s
+OnUnitActiveSec=30s
+OnCalendar=*-*-* *:*:00,30
+[Install]
+WantedBy=timers.target

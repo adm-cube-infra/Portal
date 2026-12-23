@@ -1,0 +1,17 @@
+[Unit]
+Description=Project Cube ID roles into direct POSIX memberships
+After=network-online.target
+StartLimitIntervalSec=10s
+StartLimitBurst=40
+[Service]
+SupplementaryGroups=cube-policy
+Type=oneshot
+DynamicUser=yes
+StateDirectory=cube-roles
+StateDirectoryMode=0700
+LoadCredential=posix:/root/lab/guard/posix
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-roles.py
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

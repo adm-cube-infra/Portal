@@ -1,0 +1,8 @@
+[Unit]
+Description=Check Cube ID role changes
+[Timer]
+OnBootSec=45
+OnUnitInactiveSec=30
+AccuracySec=1
+[Install]
+WantedBy=timers.target

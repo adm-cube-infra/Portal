@@ -1,0 +1,9 @@
+[Unit]
+Description=Retry committed Overleaf session cleanup
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-links/bridge.py --retry
+StateDirectory=cube-links
+StateDirectoryMode=0711
+UMask=0077

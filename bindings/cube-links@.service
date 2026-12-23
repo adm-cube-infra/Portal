@@ -1,0 +1,15 @@
+[Unit]
+Description=Cube ID account linking adapter
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-links/bridge.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+StateDirectory=cube-links
+StateDirectoryMode=0711
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/root/lab/ai/data
+PrivateTmp=yes
+RuntimeMaxSec=75
