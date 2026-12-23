@@ -51,9 +51,34 @@ class Instances(unittest.TestCase):
             second = self.new("usage", "teaching")
             token = modules.credentials(first)["summary_token"]
             self.assertEqual(token, modules.secret(first, "summary"))
+            key = modules.credentials(first)["binding_token"]
+            self.assertNotEqual(key, token)
+            self.assertNotEqual(key, modules.credentials(second)["binding_token"])
             self.assertNotEqual(token, modules.credentials(second)["summary_token"])
             self.assertNotEqual(token, modules.credentials(first)["client_secret"])
             self.assertNotIn("summary_token", modules.credentials(self.new("ai", "ai")))
+
+    def test_usage_bindings_are_instance_and_source_specific(self):
+        for i in (1, 2):
+            e.BASE.append(dict(id=f"c{i}", host=f"198.51.100.{i}", watch=str(i),
+                               gid=32000+i*50, dns=f"server{i}", title=f"Compute {i}"))
+        apps = []
+        for name, sources in [("one", ["c1"]), ("two", ["c1", "c2"])]:
+            a = self.new("usage", name)
+            a["sources"] = sources
+            apps.append(a)
+        self.assertFalse(e.build_catalog(apps)["USAGE_BINDINGS"])
+        for app in apps:
+            app["phase"] = "active"
+        first, second = (app["id"] for app in apps)
+        self.assertEqual(e.build_catalog(apps)["USAGE_BINDINGS"], {
+            first: (first, None), second: (second, None),
+            f"records-{first}-c1": (first, "c1"),
+            f"records-{second}-c1": (second, "c1"),
+            f"records-{second}-c2": (second, "c2"),
+        })
+        apps[0]["phase"] = "disabled"
+        self.assertTrue(all(k == second for k, _ in e.build_catalog(apps)["USAGE_BINDINGS"].values()))
 
     def test_zero(self):
         self.assertFalse(e.COMPUTE or e.WEB or e.CALLBACKS)

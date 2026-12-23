@@ -144,6 +144,7 @@ def credentials(app):
         )
     if app.get("kind") == "usage":
         r["summary_token"] = secret(app, "summary")
+        r["binding_token"] = secret(app, "bindings")
     if app.get("receiver"):
         r["receiver"] = dict(
             site=app["id"],

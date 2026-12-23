@@ -1,4 +1,4 @@
-"""One request on a systemd private socket. Only addresses fixed lab backends."""
+"""One request on a systemd private socket. Destinations come from the active catalog."""
 
 import bcrypt, hashlib, hmac, json, os, secrets, sqlite3, subprocess, sys, time, uuid
 from pathlib import Path
@@ -181,19 +181,30 @@ def adapter(d):
             except Exception:
                 result["notice"] = "数据库已提交，旧会话清理将自动重试。"
         return result
-    if app == "usage" or app.startswith("records-"):
-        return run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                "usage-web-1",
-                "python",
-                "-c",
-                (HERE / "usage.py").read_text(),
-            ],
-            d,
-        )
+    if app in catalog.USAGE_BINDINGS:
+        from http.client import HTTPSConnection
+        from urllib.parse import urlsplit
+        import modules
+
+        client, node = catalog.USAGE_BINDINGS[app]
+        site = catalog.WEB[client]
+        url = urlsplit(site["origin"])
+        if url.scheme != "https" or not url.hostname:
+            raise ValueError("无效台账地址")
+        conn = HTTPSConnection(url.hostname, url.port, timeout=15)
+        try:
+            conn.request(
+                "POST", "/internal/cube-bindings",
+                body=json.dumps(dict(d, client=client, node=node)).encode(),
+                headers={"Authorization": "Bearer " + modules.secret(site, "bindings"),
+                         "Content-Type": "application/json"},
+            )
+            response = conn.getresponse()
+            if response.status != 200:
+                raise RuntimeError("台账关联请求失败")
+            return json.load(response)
+        finally:
+            conn.close()
     if app in catalog.COMPUTE:
         host = catalog.NODES[app]
         return run(
@@ -256,6 +267,7 @@ def main():
                     )
                 ]
             )
+    catalog.read()
     listing = adapter(dict(d, op="list"))
     if "error" in listing:
         return listing

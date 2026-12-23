@@ -1,6 +1,7 @@
 [Unit]
 Description=Cube ID account linking adapter
 [Service]
+LoadCredential=modules:/etc/cube-policy/module-key
 ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-links/bridge.py
 StandardInput=socket
 StandardOutput=socket

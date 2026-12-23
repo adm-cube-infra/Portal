@@ -50,6 +50,7 @@ def build_catalog(instances):
         if "host" not in a and not a.get("reserved") and k != "iam"
     }
     BINDINGS = {k: a["title"] for k, a in WEB.items() if a.get("binding")}
+    USAGE_BINDINGS = {}
     CALLBACKS = {k: a["notifyUnit"] for k, a in WEB.items() if a.get("notifyUnit")}
     if (
         len(BY_ID) != len(APPS)
@@ -65,8 +66,6 @@ def build_catalog(instances):
             raise ValueError("监听账号无效")
         if not a.get("retired"):
             BINDINGS[k] = a["title"] + " SSH"
-        if "usageGid" in a and "usage" in WEB:
-            BINDINGS["records-" + k] = "Usage · " + a["title"] + "记录"
     for a in APPS:
         n = a["id"]
         if "host" in a:
@@ -199,6 +198,10 @@ def build_catalog(instances):
         usage["fields"][admin] = "全局管理"
         ACCESS[admin] = usage["title"] + " · 全局管理"
         scopes = USAGE_SCOPES[uid] = {}
+        active = usage.get("phase") == "active" and usage.get("instance")
+        if active:
+            BINDINGS[uid] = usage["title"] + " · 台账账号"
+            USAGE_BINDINGS[uid] = (uid, None)
         for node, host in COMPUTE.items():
             if uid == "usage" and "usageGid" in host:
                 gid = host["usageGid"]
@@ -207,6 +210,10 @@ def build_catalog(instances):
             else:
                 continue
             key = admin + "_" + node
+            if active and not host.get("retired"):
+                record = f"records-{uid}-{node}"
+                BINDINGS[record] = usage["title"] + " · " + host["title"] + "记录"
+                USAGE_BINDINGS[record] = (uid, node)
             scopes[node] = key
             if uid == "usage":
                 USAGE_NODES[node] = key
