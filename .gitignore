@@ -13,3 +13,6 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 .venv/
+/config.yaml
+/build/
+/credentials/

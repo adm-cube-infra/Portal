@@ -29,11 +29,13 @@ def atomic(path, value, mode=0o644):
 def check(app):
     n = app["watch"]
     ip = ipaddress.ip_address(app["host"])
+    network = ipaddress.ip_network("192.0.2.0/24")
     if (
         not re.fullmatch("[1-9][0-9]{0,2}", n)
         or int(n) < 3
         or app["id"] != "c" + n
-        or ip not in ipaddress.ip_network("192.0.2.0/24")
+        or ip not in network
+        or ip in (network.network_address, network.broadcast_address)
         or app["dns"] != "server" + n
     ):
         raise ValueError("node")

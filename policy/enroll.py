@@ -123,9 +123,11 @@ def admin(data, actor, config):
         if op == "register":
             ip = str(ipaddress.IPv4Address(data["ip"]))
             title = data["title"].strip()
+            network = ipaddress.ip_network("192.0.2.0/24")
+            address = ipaddress.ip_address(ip)
             if (
-                ipaddress.ip_address(ip) not in ipaddress.ip_network("192.0.2.0/24")
-                or ip.endswith((".0", ".255"))
+                address not in network
+                or address in (network.network_address, network.broadcast_address)
                 or ip in engine.NODES.values()
                 or not re.fullmatch(r"[\w .()-]{1,32}", title)
             ):

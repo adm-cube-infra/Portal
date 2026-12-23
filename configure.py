@@ -1,0 +1,388 @@
+"""Render a private, self-contained deployment tree without editing the checkout."""
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import shutil
+import tempfile
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent
+
+
+class Strict(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep)
+        if len(result) != len(node.value):
+            raise ValueError("duplicate YAML key")
+        return result
+
+
+def read(path):
+    return yaml.load(path.read_text(), Loader=Strict)
+
+
+def check(ok, key):
+    if not ok:
+        raise ValueError("Invalid setting: " + key)
+
+
+def shape(cfg, example, key="config"):
+    if type(example) is float:
+        check(type(cfg) in (int, float), key)
+        return
+    check(type(cfg) is type(example), key)
+    if isinstance(cfg, dict):
+        check(cfg.keys() == example.keys(), key + " (missing or unknown fields)")
+        for k, v in example.items():
+            shape(cfg[k], v, key + "." + k)
+    elif isinstance(cfg, str):
+        check(not any(ord(x) < 32 for x in cfg), key)
+        if key.endswith("_file") and cfg:
+            check(Path(cfg).is_absolute(), key)
+    elif type(cfg) is int:
+        check(1 <= cfg <= 65535, key)
+
+
+def word(value):
+    check(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", value), "identifier")
+    return value
+
+
+def path(value):
+    check(
+        re.fullmatch(r"(/[a-zA-Z0-9_.-]+)+", value) and ".." not in Path(value).parts,
+        "absolute path",
+    )
+    return value
+
+
+def domain(value):
+    check(
+        len(value) <= 235
+        and all(
+            re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", x)
+            for x in value.split(".")
+        ),
+        "hostname",
+    )
+    return value
+
+
+def secret(filename):
+    if not filename:
+        return ""
+    value = Path(filename).read_text().rstrip("\r\n")
+    check(value and all(c.isprintable() for c in value), "secret file")
+    return value
+
+
+def write(name, text):
+    target = OUT / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+    target.chmod(0o600)
+
+
+def edit(name, pairs):
+    target = OUT / name
+    data = target.read_text()
+    for old in pairs:
+        check(old in data, "template " + str(name) + " " + old)
+    pattern = "|".join(re.escape(x) for x in sorted(pairs, key=len, reverse=True))
+    target.write_text(re.sub(pattern, lambda m: str(pairs[m.group()]), data))
+
+
+def envfile(name, values):
+    def quote(v):
+        s = str(v)
+        check("'" not in s and "\\" not in s and "\n" not in s, "env file value")
+        return "'" + s + "'"
+
+    write(name, "".join(k + "=" + quote(v) + "\n" for k, v in values.items()))
+
+
+def generate(cfg):
+    site = cfg["site"]
+    addr = str(ipaddress.IPv4Address(site["management_ip"]))
+    suffix = site["host_suffix"]
+    check(re.fullmatch("(?:-[a-z0-9-]{1,24})?", suffix), "host_suffix")
+    internal = domain(site["internal_domain"])
+    external = domain(site["external_domain"])
+    check(internal != external, "distinct domains")
+    env = dict(
+        CUBE_INTERNAL_DOMAIN=internal,
+        CUBE_EXTERNAL_DOMAIN=external,
+        CUBE_HOST_SUFFIX=suffix,
+    )
+    names = {
+        "-test.internal.example.org": suffix + "." + internal,
+        "-test.external.example.org": suffix + "." + external,
+        "internal.example.org": internal,
+        "external.example.org": external,
+        "192.0.2.229": addr,
+    }
+    for item in INPUTS:
+        src = ROOT / item
+        check(
+            not src.is_symlink() and not any(x.is_symlink() for x in src.rglob("*")),
+            item,
+        )
+        if src.is_file():
+            shutil.copy2(src, OUT / item)
+        else:
+            shutil.copytree(
+                src,
+                OUT / item,
+                ignore=shutil.ignore_patterns(
+                    "__pycache__",
+                    ".DS_Store",
+                    ".ruff_cache",
+                    ".pytest_cache",
+                    "*.pyc",
+                    "*.key",
+                    "*.pem",
+                    ".env*",
+                    "secrets",
+                    "*.whl",
+                    "*.asc",
+                    "id_ed25519*",
+                    "variables.env",
+                ),
+            )
+    for f in OUT.rglob("*"):
+        check(not f.is_symlink(), str(f))
+        if f.is_file() and "vendor" not in f.parts:
+            text = f.read_text()
+            pairs = {k: v for k, v in names.items() if k in text}
+            if pairs:
+                edit(f, pairs)
+    p = cfg["portal"]
+    ports = cfg["ports"]
+    network = ipaddress.IPv4Network(p["enrollment_network"])
+    check(
+        network.num_addresses >= 4
+        and p["tunnel_port"] >= 1024
+        and p["edge_port"] >= 1024,
+        "network and ports",
+    )
+    check(len(set(ports.values())) == len(ports), "duplicate application port")
+    addresses = {addr}
+    catalog = json.loads((OUT / "policy/applications.json").read_text())
+    gids = set()
+    for app in catalog:
+        key = app["id"]
+        if key in cfg["nodes"]:
+            node = cfg["nodes"][key]
+            check(
+                re.fullmatch("[a-z][a-z0-9-]{0,39}", node["dns"])
+                and node["title"].strip(),
+                "node",
+            )
+            if key != "m":
+                ip = ipaddress.IPv4Address(node["host"])
+                check(
+                    str(ip) not in addresses
+                    and ip in network
+                    and ip not in (network.network_address, network.broadcast_address),
+                    "node address",
+                )
+                addresses.add(str(ip))
+            app.update(node)
+        if key in ports:
+            app["port"] = ports[key]
+        for field in ("gid", "usageGid"):
+            if field in app:
+                v = app[field]
+                check(30000 <= v < 65534 and v not in gids, "gid")
+                gids.add(v)
+    check(
+        len({a.get("dns", a["id"]) for a in catalog}) == len(catalog),
+        "duplicate application name",
+    )
+    edit("edge/install", {"9444": p["edge_port"]})
+    edit(
+        "bindings/bridge.py",
+        {'"root@" + host': f'"-p", "{p["ssh_port"]}", "root@" + host'},
+    )
+    edit(
+        "policy/provision.py",
+        {"127.0.0.1:14338": "127.0.0.1:" + str(p["usage_db_port"])},
+    )
+    write(
+        "policy/applications.json",
+        json.dumps(catalog, indent=2, ensure_ascii=False) + "\n",
+    )
+    # Registered nodes are mutable live state. Never replace them during an upgrade.
+    (OUT / "policy/registered.json").unlink(missing_ok=True)
+    for file in ["policy/enroll.py", "policy/provision.py"]:
+        edit(file, {"192.0.2.0/24": network})
+    edit("policy/index.html", {"192.0.2.126": str(network[1])})
+    for file in ["policy/personal.js", "policy/app.js"]:
+        pairs = {"ssh -p 22 ": "ssh -p " + str(p["ssh_port"]) + " "}
+        pairs.update(
+            {"Port 22": "Port " + str(p["ssh_port"])}
+            if "personal" in file
+            else {":22</small>": ":" + str(p["ssh_port"]) + "</small>"}
+        )
+        edit(file, pairs)
+    edit("edge/usage.nginx", {":14885": ":" + str(ports["usage"])})
+    check(
+        re.fullmatch("[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+", p["admin_email"]), "admin_email"
+    )
+    for file in [
+        "policy/lifecycle.py",
+        "policy/console.py",
+        "policy/directory_action.py",
+    ]:
+        edit(file, {"akadmin@example.test": p["admin_email"]})
+    client = word(p["client_id"])
+    edit(
+        "policy/portal_oidc.py",
+        {
+            'client_id="portal"': f'client_id="{client}"',
+            'audience="portal"': f'audience="{client}"',
+            "/application/o/portal/": "/application/o/" + word(p["issuer_slug"]) + "/",
+            "8 hours": str(p["session_hours"]) + " hours",
+            "28800": p["session_hours"] * 3600,
+        },
+    )
+    edit(
+        "push/cube-roles.timer",
+        {"OnUnitInactiveSec=30": "OnUnitInactiveSec=" + str(p["refresh_seconds"])},
+    )
+    check(
+        re.fullmatch(r"dc=[a-zA-Z0-9-]+(,dc=[a-zA-Z0-9-]+)*", p["ldap_base_dn"]),
+        "ldap_base_dn",
+    )
+    ldap = "ldaps://id" + suffix + "." + internal
+    edit(
+        "bindings/node.py",
+        {
+            ldap: ldap + ":" + str(p["ldap_port"]),
+            "dc=cube,dc=test": p["ldap_base_dn"],
+            "ldap-reader": word(p["ldap_reader"]),
+        },
+    )
+    for f in OUT.rglob("*"):
+        if f.is_file() and "/root/lab" in f.read_text():
+            edit(f, {"/root/lab": path(p["root"])})
+    check(
+        not re.search(r"password\s*=", p["dsn"], re.I) and "://" not in p["dsn"],
+        "use peer authentication or PGPASSFILE",
+    )
+    env.update(
+        CUBE_PORTAL_DSN=p["dsn"],
+        CUBE_USAGE_HOST=domain(p["usage_host"] or addr),
+        CUBE_SESSION_HOST=domain(p["session_host"] or addr),
+    )
+    envfile("domains.env", env)
+    edit("policy/storage.py", {'"dbname=cube_portal"': json.dumps(p["dsn"])})
+    cf = cfg["cloudflare"]
+    check("." not in domain(cf["team"]), "cloudflare.team")
+    edit(
+        "policy/console.py",
+        {"example-team.cloudflareaccess.com": cf["team"] + ".cloudflareaccess.com"},
+    )
+    edit(
+        "policy/node_cloud.py",
+        {
+            "cloudflare-access-test": word(cf["client_id"]),
+            "{node}-test": "{node}" + suffix,
+            ":2222": ":" + str(p["tunnel_port"]),
+        },
+    )
+    if cf["audience"]:
+        write("native-admin.json", json.dumps(dict(aud=cf["audience"])))
+    if cf["token_file"]:
+        check(
+            all(cf[k] for k in ["account", "zone", "idp", "client_secret_file"]),
+            "cloudflare",
+        )
+        access = dict(
+            account=cf["account"], token=secret(cf["token_file"]), idp=cf["idp"]
+        )
+        write("credentials/access", json.dumps(access))
+        write(
+            "credentials/cloud",
+            json.dumps(
+                dict(access, zone=cf["zone"], secret=secret(cf["client_secret_file"]))
+            ),
+        )
+    smtp = cfg["smtp"].copy()
+    check(
+        smtp["mode"] == "starttls"
+        or (
+            smtp["mode"] == "sink" and smtp["host"] == "127.0.0.1" and not smtp["user"]
+        ),
+        "smtp.mode",
+    )
+    smtp["password"] = secret(smtp.pop("password_file"))
+    check(not smtp["user"] or smtp["password"], "smtp.password_file")
+    write("credentials/smtp", json.dumps(smtp))
+    for key, out in {
+        "client_secret": "portal",
+        "api_token": "config",
+        "mail_key": "mail-key",
+        "slo_token": "slo-console",
+        "ldap_password": "reader",
+        "usage_summary": "iam-summary",
+    }.items():
+        filename = cfg["credentials"][key + "_file"]
+        if filename:
+            value = secret(filename)
+            write(
+                "credentials/" + out,
+                json.dumps(dict(token=value)) if out == "config" else value,
+            )
+
+
+INPUTS = ["policy", "push", "bindings", "database", "enforce", "edge"]
+
+
+def main():
+    global OUT
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "config.yaml")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    target = (args.output or ROOT / "build").absolute()
+    if any(target.resolve().is_relative_to((ROOT / item).resolve()) for item in INPUTS):
+        parser.error("output in source tree")
+    if not args.check and (target.exists() or target.is_symlink()):
+        parser.error("choose a new output directory")
+    try:
+        cfg = read(args.config)
+        shape(cfg, read(ROOT / "config.example.yaml"))
+        with tempfile.TemporaryDirectory(
+            dir=None if args.check else target.parent
+        ) as tmp:
+            OUT = Path(tmp) / "release"
+            OUT.mkdir()
+            generate(cfg)
+            if not args.check:
+                OUT.rename(target)
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        yaml.YAMLError,
+        RecursionError,
+    ) as exc:
+        parser.error(
+            str(exc)
+            if isinstance(exc, (ValueError, OSError))
+            else "invalid YAML or configuration"
+        )
+    print("configuration OK" if args.check else target)
+
+
+if __name__ == "__main__":
+    main()

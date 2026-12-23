@@ -9,6 +9,32 @@
 | [push](push/) | 管理端策略通知、节点连接和回执 |
 | [enforce](enforce/) | 受管账号的 Web 授权检查与 POSIX 组同步 |
 
+## 部署配置
+
+使用 Python 3.11 或更高版本和 PyYAML 6。首次配置时在当前仓库运行以下命令。
+
+```sh
+python3 -m pip install 'PyYAML>=6,<7'
+install -m 600 config.example.yaml config.yaml
+```
+
+编辑 [示例](config.example.yaml) 的本地副本 `config.yaml`，然后执行以下检查和生成命令。
+
+```sh
+python3 configure.py --check
+python3 configure.py
+python3 -m unittest test_config
+```
+
+配置必须保留示例中的字段。重复键、未知键和非法端口会导致检查失败。生成器读取当前仓库的模板，输出到全新的 `build/`。后续发布可用 `--config 文件路径 --output 新目录`。输出包含部署所需的文件，生成操作不会安装软件、改动在线服务或覆盖旧目录。请使用生成目录中的配置和代码部署。带有密钥的输出目录仅限管理员读取，禁止提交到 Git。
+
+### 门户部署
+
+- `site` 管理双域名，`host_suffix` 可为空。配置 `nodes` 中的初始节点、服务端口和 `portal.enrollment_network`。在门户登记的节点由数据库和运行时的 `registered.json` 管理，升级时保留该文件。
+- 将 `domains.env` 和已生成的 `native-admin.json` 放到管理节点的 `/etc/cube-policy/`。按生成的 systemd 单元部署 `policy/`、`push/`、`edge/`、`bindings/` 和 `enforce/`。应用目录随代码生成。后台已有的角色、绑定和用户数据继续由数据库管理。
+- `credentials/` 下的 portal、config、smtp、mail-key 和 slo-console 对应 `portal.root/guard/` 下的同名文件。reader 对应 `portal.root/reader`，iam-summary 对应 `portal.root/unified/secrets/iam-summary`。Cloudflare 的 cloud 和 access 只供相应管理服务的 LoadCredential 读取。未设置的密钥路径沿用目标端已有凭据。未填写发件账号时不会进行 SMTP 登录。
+- `portal.dsn` 用于运行时 PostgreSQL 连接，使用 peer 或受保护的客户端凭据。历史迁移工具独立运行。修改边缘接收端地址或端口时，已有 sender 配置也须同步更新。
+
 ## 集成环境
 
 部署前请替换示例地址、域名和节点配置，单独提供密钥、证书与环境变量。跨服务安装脚本和现场运维资料由部署环境单独管理。
