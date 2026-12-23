@@ -1,0 +1,408 @@
+# Cube Portal 管理节点部署
+
+从 [SSO 首装](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md) 开始。它会同时取得 Portal、Compute，生成三个仓库的配置、安装认证并准备 LDAP 网络，并创建以下步骤需要的凭据。两者在同一台 M 上运行。工作目录为 `/root/lab`，参考命令使用 root Bash。不要在生产数据库上重复执行初始化。
+
+## 1. 在用节点与数据库
+
+创建第一位用户前，在每台已有节点用 `cut -d: -f1,3 /etc/passwd /etc/group` 导出本地名称、UID 和 GID，分别复制到 M 的 `/root/lab/inventory/c1`、`c2` 等文件。先用 `install -d -m700 /root/lab/inventory` 创建目录。确认没有同名系统组与 21030 等预留 ID 冲突。新节点加入时也要更新清单并重建 `/etc/cube-policy/reserved.json`。
+
+```bash
+set -euo pipefail
+umask 077
+cd /root/lab
+source ./site
+test -s guard/owner && test -s guard/config && test -s reader.secret
+docker inspect auth-server-1 >/dev/null
+install -m600 cube-portal/credentials/smtp guard/smtp
+mkdir -p inventory
+cut -d: -f1,3 /etc/passwd /etc/group >inventory/m
+# 将其他机器导出的两列清单放在 inventory/ 下之后继续
+python3 - <<'PY'
+from pathlib import Path
+import json
+names=set("admin administrator akadmin cubeadmin ldap-reader overleaf-local root user sudo system guest support anonymous".split())
+numbers=set()
+for f in Path("inventory").glob("*"):
+    for row in f.read_text().splitlines():
+        name,num=row.split(":")
+        names.add(name.lower())
+        if 22000<=int(num)<30000: numbers.add(int(num))
+Path("reserved.json").write_text(json.dumps(dict(names=sorted(names),numbers=sorted(numbers))))
+PY
+install -m644 cube-portal/push/events.conf /etc/nginx/conf.d/00-events.conf
+nginx -t;systemctl reload nginx
+for u in cube-policy cube-check;do useradd -r -M -s /usr/sbin/nologin "$u";done
+usermod -aG cube-policy www-data
+systemctl restart nginx
+for u in cube-policy cube-check root cube-roles;do runuser -u postgres -- createuser "$u";done
+runuser -u postgres -- createdb cube_portal
+runuser -u postgres -- psql -v ON_ERROR_STOP=1 -c 'REVOKE ALL ON DATABASE cube_portal FROM PUBLIC; GRANT CONNECT ON DATABASE cube_portal TO "cube-policy","root","cube-check","cube-roles"'
+for s in schema portal replica mail enroll;do runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 cube_portal <cube-portal/database/$s.sql;done
+cp -r cube-portal/edge .
+bash edge/install
+```
+
+## 2. 配置网关与门户
+
+管理 IP 虚拟主机提供机器接口，Portal 域名只发布网页、OIDC 和接入路径。通过 `LAN` 限制节点上报，不能把管理 IP 的整个虚拟主机作为公网源站。内部 IP 证书需能通过 `curl https://管理IP/-/health/ready/` 验证。
+
+```bash
+cd /root/lab
+source ./site
+cat >internal.template <<'NGINX'
+server {
+ listen @M@:443 ssl default_server;
+ server_name @M@;
+ allow @LDAP@;
+ allow @M@; deny all;
+ include /root/lab/edge/logout.nginx;
+ location = /cube-node/ {
+    allow @LAN@; deny all;
+    client_max_body_size 1m;
+    proxy_pass http://unix:/run/cube-policy/admin.sock;
+ }
+ if ($host != @M@) { return 421; }
+ ssl_certificate /root/lab/tls.crt;
+ ssl_certificate_key /root/lab/tls.key;
+ access_log off;
+ client_max_body_size 32m;
+ location / {
+ proxy_pass http://127.0.0.1:9000;
+ proxy_http_version 1.1;
+ proxy_set_header Host $http_host;
+ proxy_set_header X-Forwarded-Proto https;
+ proxy_set_header X-Forwarded-For $remote_addr;
+ proxy_set_header Upgrade $http_upgrade;
+ proxy_set_header Connection $cube_connection;
+ proxy_buffer_size 32k;
+ proxy_buffers 8 32k;
+ }
+}
+server {
+ listen @M@:443 ssl;
+ server_name @PORTAL@;
+ if ($host != @PORTAL@) {return 421;}
+ if ($ssl_server_name != @PORTAL@) {return 421;}
+ ssl_certificate /root/lab/web.crt;
+ ssl_certificate_key /root/lab/web.key;
+
+
+ location = /join/install.py { alias /usr/local/share/cube-join/install.py; }
+ location = /join/package.tgz { alias /usr/local/share/cube-join/package.tgz; }
+ location = /join/register {
+    client_max_body_size 4k;
+    proxy_set_header Host $host;
+    proxy_set_header X-Cube-Client-IP $remote_addr;
+    proxy_pass http://unix:/run/cube-policy/admin.sock;
+ }
+
+ access_log off;
+ error_log /dev/null;
+ root /usr/local/share/cube-sessions;
+ add_header Cache-Control "no-store" always;
+ add_header X-Content-Type-Options nosniff always;
+ add_header Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" always;
+ location ^~ /cube-sessions/api/ {
+    access_log syslog:server=unix:/run/cube-notify.sock,tag=cube cube_marker if=$cube_changed;
+    client_max_body_size 64k;
+    proxy_set_header Host $host;
+    proxy_set_header X-Cube-Client-IP $remote_addr;
+    proxy_pass http://unix:/run/cube-policy/admin.sock;
+}
+
+ location ^~ /static/cube/ {
+    alias /usr/local/share/cube-brand/;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Cache-Control "no-cache" always;
+}
+
+ location ^~ /oidc/ {
+    proxy_set_header Host $host;
+    proxy_pass http://unix:/run/cube-policy/admin.sock;
+ }
+ location ~ ^/(if|flows)/ { return 302 https://@ID@$request_uri; }
+ location = / { try_files /index.html =404; }
+ location = /admin/ { try_files /index.html =404; }
+ location = /admin { return 302 /admin/; }
+ location ~ ^/(app|personal|bindings|ui)[.]js$|^/style[.]css$ {try_files $uri =404;}
+ location / {return 404;}
+}
+NGINX
+ldapnet=$(docker network inspect ldap_default --format '{{(index .IPAM.Config 0).Subnet}}')
+test -n "$ldapnet"
+sed "s|@LDAP@|$ldapnet|g;s/@M@/$M/g;s|@LAN@|$LAN|g;s/@ID@/$ID/g;s/@PORTAL@/$PORTAL/g" internal.template >guard/internal.conf
+set -euo pipefail
+cd /root/lab
+install -m600 portal.secret guard/portal
+install -m600 reader.secret reader
+install -m644 cube-portal/push/relay.py /usr/local/lib/cube-relay.py
+install -d -m755 /etc/cube-policy /usr/local/lib/cube-links
+install -m644 native-group /etc/cube-policy/native-group
+install -m600 reserved.json /etc/cube-policy/
+install -m644 cube-portal/bindings/bridge.py /usr/local/lib/cube-links/
+install -m644 cube-portal/bindings/cube-links{.socket,@.service,-cleanup.service,-cleanup.timer} cube-portal/policy/cube-directory* /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now cube-directory.socket cube-links.socket
+cp -r cube-sso/ldap.yml .
+mkdir -p ldap
+cp ldap.env ldap/ldap.env
+cp ldap.yml ldap/compose.yaml
+
+set -euo pipefail
+umask 077
+cd /root/lab
+sed -i 's/443 ssl default_server;/443 ssl;/' /etc/nginx/conf.d/cube.conf
+install -m644 guard/internal.conf /etc/nginx/conf.d/internal.conf
+nginx -t
+systemctl reload nginx
+sleep 1
+curl -fsS https://$M/-/health/ready/ -o /dev/null
+(cd ldap && docker compose -p ldap up -d)
+for i in {1..60};do
+  if timeout 5 openssl s_client -connect "$M:636" -verify_ip "$M" -verify_return_error </dev/null >/dev/null 2>&1;then break;fi
+  sleep 2
+done
+timeout 5 openssl s_client -connect "$M:636" -verify_ip "$M" -verify_return_error </dev/null
+install -d -m755 /etc/cube-policy /etc/cube-links /usr/local/lib/cube-policy /usr/local/share/cube-sessions /usr/local/share/cube-brand
+test -e /etc/cube-links/node || ssh-keygen -q -N "" -f /etc/cube-links/node -t ed25519
+for file in guard/mail-key guard/slo-console;do test -s "$file" || openssl rand -hex 32 >"$file";done
+install -m644 guard/owner /etc/cube-policy/owner
+install -m644 cube-portal/domains.env /etc/cube-policy/domains.env
+install -m644 cube-portal/policy/*.py cube-portal/policy/applications.json /usr/local/lib/cube-policy/
+install -m644 cube-portal/policy/{*.js,*.css,index.html} /usr/local/share/cube-sessions/
+cp -r cube-sso/brand/assets/. /usr/local/share/cube-brand/
+chmod -R a+rX /usr/local/share/cube-brand
+install -m644 cube-portal/enforce/posix.py /usr/local/lib/cube-roles.py
+install -m644 cube-portal/{policy/cube-policy.service,enforce/cube-roles.service,push/cube-roles.timer} /etc/systemd/system/
+python3 - <<'PY'
+import json,secrets,sys
+from pathlib import Path
+sys.path.insert(0,'/usr/local/lib/cube-policy')
+import engine as e
+p=Path('/etc/cube-policy/nodes.json')
+if not p.exists():p.write_text(json.dumps({key:secrets.token_hex(32) for key in e.NODES}))
+Path('/etc/cube-policy/approved.json').write_text(json.dumps({e.OWNER:Path('/root/lab/owner-email').read_text().strip()}))
+cfg=dict(revision=1,actor="initial configuration",defaults=e.DEFAULTS,modes=e.DEFAULT_MODES,force={},roles={},users={})
+Path('/root/lab/initial.json').write_text(json.dumps(cfg))
+PY
+chgrp cube-policy /etc/cube-policy/approved.json
+chmod 640 /etc/cube-policy/approved.json
+cd /usr/local/lib/cube-policy
+runuser -u cube-policy -- python3 -c 'import sys,storage,engine;storage.scalar("INSERT INTO revisions VALUES(1,%s) ON CONFLICT DO NOTHING RETURNING revision",(sys.stdin.read(),)) if not storage.scalar("SELECT count(*) FROM revisions") else None;print(engine.read()["revision"])' </root/lab/initial.json
+systemctl daemon-reload
+systemctl enable --now cube-policy.service
+systemctl start cube-roles.service
+systemctl enable --now cube-roles.timer
+set -euo pipefail
+cd /root/lab
+umask 077
+python3 - <<'PY'
+import secrets,json
+from pathlib import Path
+p=Path('guard/slo-clients')
+if not p.exists():
+ tokens={n:secrets.token_hex(32) for n in ['overleaf','cluster','ai']}
+ tokens['console']=Path('guard/slo-console').read_text().strip()
+ p.write_text(json.dumps(tokens))
+PY
+install -m644 cube-sso/slo/server.py /usr/local/lib/cube-slo.py
+install -m644 cube-portal/enforce/status.py /usr/local/lib/cube-check.py
+install -m644 cube-portal/push/hub.py /usr/local/lib/cube-hub.py
+install -m644 cube-sso/slo/cube-slo.service cube-portal/enforce/cube-check.service cube-portal/push/cube-push.{socket,service} /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now cube-check cube-slo cube-push.socket cube-push.service
+sed -i 's@^ access_log off;@ access_log syslog:server=unix:/run/cube-notify.sock,tag=cube cube_session_marker if=$cube_session_change;@' /etc/nginx/conf.d/cube.conf
+nginx -t && systemctl reload nginx
+cd /root/lab
+cat >/etc/systemd/system/cube-enroll.service <<'UNIT'
+[Unit]
+Description=Reconcile Cube enrollment
+After=postgresql.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-policy/provision.py
+TimeoutStartSec=300
+UMask=0077
+UNIT
+cat >/etc/systemd/system/cube-enroll.timer <<'UNIT'
+[Timer]
+OnBootSec=15
+OnUnitInactiveSec=4
+AccuracySec=1
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now cube-enroll.timer
+systemctl start cube-enroll.service
+systemctl restart cube-push
+
+cat >app-proxy <<'SH'
+set -euo pipefail
+cd /root/lab
+source ./site
+app=$1
+port=$2
+host=$(cat "$app/host")
+test -s "/etc/nginx/$app-module.inc"
+test -f "/etc/nginx/$app-extra.inc" || touch "/etc/nginx/$app-extra.inc"
+sed -e '1d' -e "s/@ID@/$host/g;s/@M@/$M/g;s/ default_server//;s/:9000;/:$port;/" \
+    -e "/^ location \\/ {/i\\ include /etc/nginx/$app-module.inc;\\n include /etc/nginx/$app-extra.inc;" \
+    id.template >"/etc/nginx/conf.d/$app.conf"
+nginx -t && systemctl reload nginx
+SH
+```
+
+## 3. 验收与接入
+
+LDAP 如未就绪，先查看 `docker compose -p ldap -f ldap/compose.yaml logs --tail=80`，确认管理 IP 证书、令牌和 ldap_default 网段。重建 Docker 网络后同步更新 internal.conf 的放行范围。先在 M 上检查。`cube-roles` 和 `cube-enroll` 是按需执行的单元，查退出结果和定时器。
+
+```bash
+systemctl is-active cube-policy cube-check cube-push cube-delivery cube-slo cube-enroll.timer cube-roles.timer
+systemctl show -p Result cube-roles cube-enroll
+curl -fsS "https://$PORTAL/" -o /dev/null
+journalctl -u cube-policy -u cube-enroll -u cube-roles --no-pager -n 30
+```
+
+按 [Compute 指南](https://github.com/adm-cube-infra/Compute/blob/main/Deploy.md) 第一节完成管理机 SSH 与回执。
+
+浏览器打开 `https://portal<后缀>.<内网域名>/admin/`，用 akadmin 登录。首次只应看到管理节点和 IAM。创建普通账号，用其实际邮箱获取验证码。检查策略进度到“已生效”，再使用独立浏览器验证普通账号只能访问授权应用。若卡在同步中，查看回执指向的节点和服务，核对证书、时间与 DNS，再看对应服务日志。
+
+无需登记计算节点即可部署 [AI](https://github.com/adm-cube-infra/AI/blob/main/Deploy.md)、[Overleaf](https://github.com/adm-cube-infra/Ayakaleaf/blob/cube-server-pro/Deploy.md)、[Usage](https://github.com/adm-cube-infra/Usage/blob/main/Deploy.md)。反向代理生成器 `app-proxy` 使用首装时生成的 `id.template`，需要各实例先安装自己的本地接收端。若使用两个同类型实例，分别修改目录名、Compose 项目、主机端口和监听地址。每次先登记再部署，最后启用并等待回执。导出的接入配置与实例 ID 绑定，移除重建后需重新领取。
+
+## 4. 更新
+
+备份数据库 `runuser -u postgres -- pg_dump -Fc cube_portal >portal.dump`，保存 `/etc/cube-policy`、`/etc/cube-links`、`guard`、节点目录、认证数据库和各应用密钥。升级时先生成新的输出目录并比对变动，只替换代码和单元，保留运行时的 `registered.json`、首版策略以后的修订和密钥。先执行 `nginx -t`、`systemctl daemon-reload`，再重启发生变化的服务，核对回执。恢复时同时恢复匹配的数据库和配置。
+
+## 5. 可选 Cloudflare Access 和 Tunnel
+
+只部署内网可略过本节。先完成 [SSO 的公网身份源步骤](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md)。所有操作限定在本次站点的专用对象。确认域名未占用，保留现有 WARP 注册和其他身份源。公网认证、门户及 Web 应用证书链放在 M 的 `/root/lab/public.crt`，私钥放在 `public.key`，权限 0600。
+
+### 身份源与 Access 应用
+
+用 `https://id<后缀>.<外网域名>/application/o/` 作为下表基址。创建自定义 OIDC 身份源。当前 `policy/node_cloud.py` 校验名称，必须使用 `Cube ID Test`，不要接管同名的已有对象。团队回调为 `https://团队短名.cloudflareaccess.com/cdn-cgi/access/callback`。填入上节同一 client_id 和 secret，启用 PKCE，授权、令牌、JWKS 地址分别追加 `authorize/`、`token/`、`客户端ID/jwks/`，请求 openid、email、profile。将下表声明名加入 IdP 返回的自定义声明列表。
+
+每项使用独立的自托管应用。Allow 规则选择该 OIDC 身份源的指定声明，值为 `allow`。原生后台使用单独路径应用并记录 AUD。计算节点由门户自动管理。先配策略再发布入口。
+
+| 目标 | 声明或例外 |
+|---|---|
+| Portal 与认证站需要保护的页面 | `external_iam` |
+| 认证站 `/if/admin` 及子路径 | `cube_native_admin` |
+| AI、Usage | 各实例接入配置的 `access_claim`。仅 AI 的 `/v1/*` 跳过 Access，仍由 AI 鉴权 |
+| 管理节点 SSH | `ssh_external_m` |
+| Overleaf | 全站不加 Access，保留自己的登录和 Git 认证 |
+
+认证站免 Access 的路径包括 `/application/o/*`、`/static/*`、`/flows/-/default/authentication/*`，以及 `/if/flow/` 和 `/api/v3/flows/executor/` 下的 default-authentication-flow、default-invalidation-flow、default-provider-authorization-implicit-consent-flow 和 default-provider-invalidation-flow 各自路径及子路径。先测试未登录浏览器不会被重定向回同一 Access 登录页。
+
+### 管理端凭据
+
+补齐 Portal 配置中的 account、zone、idp、audience、token_file、client_secret_file。Token 仅用于相应账号的 Tunnel、Access 应用、身份源及目标区域 DNS 操作，密钥文件用绝对路径。保留原站点和目录配置，重新渲染到新目录。
+
+```bash
+cd /root/lab
+source site
+editor src/Portal/config.yaml
+python3 src/Portal/configure.py --config "$BASE/src/Portal/config.yaml" --output "$BASE/portal-wan"
+install -m644 portal-wan/native-admin.json /etc/cube-policy/
+install -m644 portal-wan/policy/{node_cloud,console}.py /usr/local/lib/cube-policy/
+systemd-creds encrypt --with-key=host --name=cloud portal-wan/credentials/cloud guard/cloud.cred
+install -d /etc/systemd/system/cube-enroll.service.d
+printf '[Service]\nLoadCredentialEncrypted=cloud:/root/lab/guard/cloud.cred\n' >/etc/systemd/system/cube-enroll.service.d/cloud.conf
+systemctl daemon-reload
+systemctl restart cube-policy
+sed 's/@NODE@/m/g' cube-compute/ssh/sshd.conf >/etc/ssh/cube-external.conf
+echo '@include sshd' >/etc/pam.d/cube-external
+install -m644 cube-compute/ssh/cube-external.service /etc/systemd/system/
+sshd -t -f /etc/ssh/cube-external.conf
+systemctl daemon-reload
+systemctl enable --now cube-external
+```
+
+### 公网反代与发布
+
+以下生成器匹配本指南的目录结构，M 的 Tunnel 在同机访问 127.0.0.1:8443。新增应用后重新生成。管理 IP 站点和接入接口不对公网开放。
+
+```bash
+cd /root/lab
+source site
+cat >id-public.inc <<'NGINX'
+
+ location ^~ /if/flow/initial-setup { return 404; }
+ location ^~ /outpost.goauthentik.io/ { return 404; }
+ location ^~ /-/ { return 404; }
+ location = /cube-admin-start {
+   add_header Set-Cookie "cube_admin_start=1; Path=/if/admin; Max-Age=120; Secure; HttpOnly; SameSite=Lax" always;
+   add_header Cache-Control "private, no-store" always;
+   return 302 /if/admin/;
+ }
+ location = /_cube_denied { internal; return 404; }
+  location = /_cube_admin {
+   internal;
+   proxy_pass_request_headers off;
+   proxy_pass_request_body off;
+   proxy_method GET;
+   proxy_set_header Content-Length "";
+   proxy_set_header Host $host;
+   proxy_set_header Cookie $http_cookie;
+   proxy_set_header X-Cube-JWT $http_cf_access_jwt_assertion;
+   proxy_pass http://unix:/run/cube-policy/admin.sock:/native-admin-check;
+ }
+ location ^~ /if/admin {
+   if ($cookie_cube_admin_start != 1) {return 302 /cube-admin-start;}
+   auth_request /_cube_admin;
+   error_page 401 403 =404 /_cube_denied;
+   proxy_set_header Authorization "";
+   add_header Cache-Control "private, no-store" always;
+
+ proxy_pass http://127.0.0.1:9000;
+ proxy_http_version 1.1;
+ proxy_set_header Host $http_host;
+ proxy_set_header X-Forwarded-Proto https;
+ proxy_set_header X-Forwarded-For $remote_addr;
+ proxy_set_header Upgrade $http_upgrade;
+ proxy_set_header Connection $cube_connection;
+ proxy_buffer_size 32k;
+ proxy_buffers 8 32k;
+
+ }
+
+NGINX
+python3 - <<'PY'
+import os,re
+from pathlib import Path
+lab=Path('/root/lab')
+root=Path('/etc/nginx/conf.d')
+ip=os.environ["M"]
+def public(s):
+    return (s.replace(' default_server;', ';')
+        .replace('/root/lab/web.', '/root/lab/public.')
+        .replace('listen '+ip+':443 ssl;', 'listen 127.0.0.1:8443 ssl;'))
+servers=[]
+s=(root/'cube.conf').read_text().split('server {',1)[1]
+s=s.replace(' location / {',(lab/'id-public.inc').read_text()+'\n location / {')
+servers.append(public('server {'+s.replace(os.environ['IN'],os.environ['OUT'])))
+s='server {'+(root/'internal.conf').read_text().split('server {')[-1]
+s=s[:s.index(' location = /join/install.py')]+' location ^~ /join/ {return 404;}\n'+s[s.index(' access_log off;'):]
+servers.append(public(s.replace(os.environ['IN'],os.environ['OUT'])))
+import json
+for folder in lab.glob('*/access.json'):
+    app=folder.parent.name
+    if not re.fullmatch('[a-z0-9-]+',app): continue
+    d=json.loads(folder.read_text())
+    if not d.get('CUBE_EXTERNAL_HOST'): continue
+    s=(root/(app+'.conf')).read_text()
+    s=s.replace(d['CUBE_INTERNAL_HOST'],d['CUBE_EXTERNAL_HOST'])
+    s=s.replace('include /etc/nginx/'+app+'-module.inc;','location ^~ /cube-module/ {return 404;}')
+    if 'usage' in d['receiver']['clients']:
+        s=s.replace('include /etc/nginx/'+app+'-extra.inc;','location ^~ /internal/ {return 404;}')
+    if 'overleaf' in d['receiver']['clients']:
+        s=s.replace(' location / {',' location ^~ /cube/ {return 404;}\n location / {')
+    servers.append(public(s))
+(root/'public.conf').write_text('\n'.join(servers))
+PY
+nginx -t && systemctl reload nginx
+```
+
+在 Zero Trust 创建专用管理 Tunnel，在 M 按该 Tunnel 的安装指令运行 cloudflared。每个 Web 公网主机名指向 `https://127.0.0.1:8443`，分别设置 Origin Server Name 和 HTTP Host Header 为对应公网域名，保留 TLS 验证。管理节点 SSH 指向 `ssh://127.0.0.1:2222`。计算节点只从门户“开通外网 SSH”逐台发布。
+
+从不解析内网域名的客户端分别验证已授权、无授权、退出和撤权，核对各 OIDC 回调。SSH 客户端使用 `ProxyCommand cloudflared access ssh --hostname %h` 并继续按节点要求认证。撤下时先从门户撤销节点外网，再清理本次管理 Tunnel 的路由、应用、DNS 和身份源。不要删除共享对象。
