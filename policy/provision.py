@@ -116,7 +116,6 @@ def authorize(r):
     secret = lab / node / "secrets" / "collector"
     secret.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     atomic(secret, r["collector"], 0o600)
-    names = []
     for key, user, home, cmd in (
         (
             "watch",
@@ -159,7 +158,6 @@ def authorize(r):
         d.mkdir(mode=0o755, exist_ok=True)
         d.chmod(0o755)
         atomic(d / "authorized_keys", f'from="{ip}",restrict,{cmd} {public}\n')
-        names.append(user)
         if key == "stream":
             live.mkdir(exist_ok=True)
             os.chown(live, u.pw_uid, 10001)
@@ -173,14 +171,6 @@ def authorize(r):
                 run("systemctl", "daemon-reload")
             if not os.path.samefile(live, dest):
                 run("mount", str(dest))
-    path = Path("/etc/ssh/sshd_config.d/60-cube.conf")
-    conf = path.read_text()
-    for user in names:
-        if "!" + user not in conf.splitlines()[0].split(","):
-            conf = conf.replace("Match User *,", "Match User *,!" + user + ",", 1)
-    atomic(path, conf)
-    run("sshd", "-t")
-    run("systemctl", "reload", "ssh")
     host = app["dns"] + "-test.internal.example.org"
     if host not in Path("/etc/hosts").read_text().split():
         with open("/etc/hosts", "a") as f:
