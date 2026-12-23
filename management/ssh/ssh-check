@@ -1,0 +1,111 @@
+#!/usr/bin/python3 -I
+"""SSHD and sudo. Keep local passwd users independent of LDAP availability."""
+
+import pwd, os, re, subprocess, sys
+
+sys.path.insert(0, "/usr/local/lib/cube-node")
+from pathlib import Path
+
+
+stop_jobs = set()
+close_external = set()
+
+
+def check(user, keys=False, audit=False):
+    if any(x.partition(":")[0] == user for x in open("/etc/passwd")):
+        return 0  # Local logins use sshd AllowGroups and the native PAM stack.
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", user):
+        return 10
+    try:
+        from replica import read, node
+
+        entry = read()["bundle"]["users"].get(user)
+    except (OSError, ValueError, KeyError):
+        return 11
+    if not entry:
+        return 10
+    groups = entry["groups"]
+
+    def member(name):
+        return name in groups
+
+    active = entry["active"]
+    allowed = active and member("cube-ssh-" + node)
+    service = os.environ.get("PAM_SERVICE")
+    if audit:
+        if allowed and not member("cube-external-" + node):
+            close_external.add(user)
+        if not allowed:
+            if member("cube-stop-jobs"):
+                stop_jobs.add(user)
+            if not member("cube-keep-ssh" if active else "cube-keep-disabled"):
+                return 10
+        if not member("cube-keep-root"):
+            full = member(("cube-sudo-" if node == "m" else "cube-full-") + node)
+            if not (allowed and full):
+                return (
+                    13
+                    if allowed and node != "m" and member("cube-sudo-" + node)
+                    else 12
+                )
+    elif not allowed:
+        return 10
+    elif service == "cube-external" and not member("cube-external-" + node):
+        return 10
+    elif service in ("sudo", "sudo-i", "cube-limited"):
+        full = member("cube-sudo-m" if node == "m" else "cube-full-" + node)
+        if not full and not (service == "cube-limited" and member("cube-sudo-" + node)):
+            return 10
+    if keys:
+        for key in entry["keys"]:
+            print(key)
+    return 0
+
+
+if sys.argv[1:] == ["sessions"]:
+    from connections import reconcile, ExitWatch, request_stop, cgroups
+
+    watch = ExitWatch()
+    failed = not reconcile(check, stop_jobs, close_external, watch)
+    decisions = {}
+    units = subprocess.check_output(
+        [
+            "/usr/bin/systemctl",
+            "list-units",
+            "--type=service",
+            "--state=active,activating,deactivating,reloading",
+            "--no-legend",
+            "--plain",
+            "cube-job-*.service",
+        ],
+        text=True,
+    )
+    names = {row.split()[0] for row in units.splitlines()}
+    names.update(p.name for p in (cgroups / "system.slice").glob("cube-job-*.service"))
+    for unit in sorted(names):
+        match = re.fullmatch(r"cube-job-([1-9][0-9]*)-[A-Za-z0-9_.-]+[.]service", unit)
+        if not match or int(match[1]) < 1000:
+            continue
+        owner = subprocess.check_output(
+            ["/usr/bin/systemctl", "show", "-p", "User", "--value", unit], text=True
+        ).strip()
+        try:
+            user = pwd.getpwuid(int(match[1])).pw_name
+        except (KeyError, OverflowError):
+            continue
+        if owner not in (user, match[1]):
+            continue
+        if user not in decisions:
+            decisions[user] = check(user, audit=True)
+        if decisions[user] == 11:
+            failed = True
+        elif user in stop_jobs:
+            print("stop managed job", unit, flush=True)
+            request_stop(unit, watch)
+    if failed:
+        sys.exit(1)
+    print("CUBE_EXIT", watch.result())
+elif sys.argv[1:2] == ["keys"]:
+    sys.exit(check(sys.argv[2], True))
+else:
+    sys.exit(check(os.environ["PAM_USER"]))

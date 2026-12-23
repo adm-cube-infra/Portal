@@ -15,6 +15,7 @@ portal:
   enrollment_network: 192.0.2.0/24
   usage_db_port: 14338
   edge_port: 9444
+  recovery_user: user  # 管理机本地应急账号
   ssh_port: 22
   tunnel_port: 2222
   ldap_port: 636

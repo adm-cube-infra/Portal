@@ -1,0 +1,2 @@
+# Render with install-full. Local sudo members retain the host policy.
+%@FULL_GROUP@ ALL=(ALL:ALL) NOPASSWD: NOSETENV: ALL

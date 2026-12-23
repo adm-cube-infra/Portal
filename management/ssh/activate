@@ -1,0 +1,33 @@
+#!/bin/bash
+set -euo pipefail
+cd /root/lab/cube-portal/management
+test -s /var/lib/cube-replica/active/policy
+umask 077
+if ! test -s before-activation.tar; then tar cf before-activation.tar -C / etc/{pam.d,sssd,nsswitch.conf} usr/local/{lib/cube-agent.py,lib/cube-node,sbin/cube-ssh}; fi
+recover(){
+ trap - ERR
+ tar xf before-activation.tar -C /
+ systemctl restart sssd
+}
+trap recover ERR
+install -m644 ssh/connections.py /usr/local/lib/cube-node/
+install -m755 ssh/ssh-check /usr/local/sbin/cube-ssh
+install -m644 agent/agent.py /usr/local/lib/cube-agent.py
+sed -i '/^ldap_user_search_base = /c ldap_user_search_base = ou=users,dc=cube,dc=test?subtree?(&(objectClass=user)(uidNumber=*)(gidNumber=*)(!(cn=ldap-reader)))' /etc/sssd/sssd.conf
+for type in account session session-noninteractive;do
+ grep -vE 'pam_sss[.]so|pam_exec[.]so .*cube-ssh' "/etc/pam.d/common-$type" >"/etc/pam.d/cube-$type"
+ chmod 644 "/etc/pam.d/cube-$type"
+done
+for file in /etc/pam.d/{sshd,sudo,sudo-i};do
+ grep -q 'account required pam_exec.so .*cube-ssh' "$file"
+ sed -i -E 's/^@include common-(account|session|session-noninteractive)$/@include cube-\1/' "$file"
+done
+sed -i -e '/^passwd:/c passwd: files systemd db' -e '/^group:/c group: files [SUCCESS=merge] db systemd' -e '/^shadow:/c shadow: files systemd' /etc/nsswitch.conf
+systemctl restart sssd
+sshd -t
+visudo -c >/dev/null
+getent passwd root |grep -q '^root:'
+recovery=user
+getent -s files passwd "$recovery" >/dev/null
+id akadmin
+id -nG akadmin |grep -qw sudo

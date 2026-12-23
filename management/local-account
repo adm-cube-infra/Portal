@@ -1,0 +1,20 @@
+#!/bin/bash
+# systemd-user and other PAM clients include common-account even after SSH succeeds.
+set -euo pipefail
+test -s /var/lib/cube-replica/active/policy
+python3 - <<'PY'
+from pathlib import Path
+p=Path("/etc/pam.d/common-account")
+lines=p.read_text().splitlines()
+rule="account required pam_exec.so quiet seteuid /usr/local/sbin/cube-ssh"
+if rule not in lines:
+    indexes=[i for i,x in enumerate(lines) if x.startswith("account") and "pam_sss.so" in x.split()]
+    if len(indexes)!=1:
+        raise SystemExit("请复核 PAM common-account")
+    lines[indexes[0]]=rule
+    tmp=p.with_name("common-account.cube")
+    tmp.write_text("\n".join(lines)+"\n")
+    tmp.chmod(0o644)
+    tmp.replace(p)
+PY
+systemctl restart sssd

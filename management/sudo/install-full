@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+node=$(cat /etc/cube-node)
+[[ $node == m ]] || exit 1
+group=cube-sudo-m
+if getent -s files group "$group" >/dev/null; then
+    echo "Local group collision: $group" >&2
+    exit 1
+fi
+dir=/etc/sudoers.d
+stage=$(mktemp -d "$dir/.cube-full.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+sed "s/@FULL_GROUP@/$group/g" "$(dirname "$0")/full.sudoers" >"$stage/new"
+chmod 0440 "$stage/new"
+visudo -cf "$stage/new"
+if [[ -e $dir/cube-full ]]; then cp -p "$dir/cube-full" "$stage/old"; fi
+mv "$stage/new" "$dir/cube-full"
+if ! visudo -c >/dev/null; then
+    if [[ -f $stage/old ]]; then mv "$stage/old" "$dir/cube-full"; else rm "$dir/cube-full"; fi
+    exit 1
+fi

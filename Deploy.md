@@ -1,8 +1,49 @@
-# Cube Portal 管理节点部署
+# Cube Portal 管理平台部署
 
-从 [SSO 首装](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md) 开始。它会同时取得 Portal、Compute，生成三个仓库的配置、安装认证并准备 LDAP 网络，并创建以下步骤需要的凭据。两者在同一台 M 上运行。工作目录为 `/root/lab`，参考命令使用 root Bash。不要在生产数据库上重复执行初始化。
+在已完成 [SSO 三节安装](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md) 的同一台 M 运行。只需要 SSO 和 Portal 两个仓库。Portal 内置管理机 SSH、sudo、策略回执与应用登记。计算节点和其他业务服务在验收之后按需接入。使用 Debian 13 amd64、root Bash 和默认目录 `/root/lab`。以下是首次部署流程。
 
-## 1. 在用节点与数据库
+## 1. 准备管理平台
+
+先确认独立维护账号可登录，核对本地用户、UID/GID，特别是 akadmin 预留的 21030 和 Cube 管理组。已有目录、定制 LDAP 授权、非空 SSSD 配置、已有 NSS 数据库或同名账号需要先人工核对。保留原生认证的启动令牌。让 Portal 域名解析到 M，并核对 web.crt 覆盖该域名。配置文件中的 `portal.recovery_user` 要对应管理机本地应急账号，`portal.admin_email` 和 SMTP 使用可收发信的地址，密码文件提供绝对路径。保留默认端口、目录、OIDC 标识和 LDAP DN。
+
+```bash
+set -euo pipefail
+umask 022
+apt-get update
+apt-get install -y --no-install-recommends postgresql python3-psycopg python3-venv python3-jwt python3-cryptography python3-pil python3-bcrypt libnss-db libpam-sss libnss-sss sssd-ldap sssd-tools openssh-server sudo
+systemctl enable --now postgresql
+cd /root/lab
+source ./site
+umask 077
+test -s reader.secret
+test -s auth/.env
+test -s /etc/nginx/conf.d/internal.conf
+install -d -m700 guard
+git clone https://github.com/adm-cube-infra/Portal.git src/Portal
+cp src/Portal/config.example.yaml src/Portal/config.yaml
+python3 - <<'PY'
+from pathlib import Path
+import os,yaml
+f = Path("src/Portal/config.yaml")
+cfg = yaml.safe_load(f.read_text())
+cfg["site"].update(management_ip=os.environ["M"], internal_domain=os.environ["IN"],
+                   external_domain=os.environ["OUT"], host_suffix=os.environ["SUFFIX"])
+cfg["portal"]["enrollment_network"] = os.environ["LAN"]
+f.write_text(yaml.safe_dump(cfg,allow_unicode=True))
+PY
+editor src/Portal/config.yaml
+python3 src/Portal/configure.py --config "$BASE/src/Portal/config.yaml" --output "$BASE/cube-portal"
+getent -s files passwd "$(python3 -c 'import yaml;print(yaml.safe_load(open("src/Portal/config.yaml"))["portal"]["recovery_user"])')" >/dev/null
+test ! -s /etc/sssd/sssd.conf
+( set -a; source auth/.env; set +a; python3 cube-portal/bootstrap/portal.py )
+install -m600 posix config guard/
+install -m600 portal.secret guard/portal
+install -m600 reader.secret reader
+```
+
+此步骤注册 Portal 客户端、角色和 POSIX 权限组，更新 akadmin 属性，设置 LDAP 绑定规则，创建目录与会话服务账号。初始化只执行一次。失败时核对 `/root/lab/*.log` 和原生后台，保留已有密钥。
+
+## 2. 在用节点与数据库
 
 创建第一位用户前，在每台已有节点用 `cut -d: -f1,3 /etc/passwd /etc/group` 导出本地名称、UID 和 GID，分别复制到 M 的 `/root/lab/inventory/c1`、`c2` 等文件。先用 `install -d -m700 /root/lab/inventory` 创建目录。确认没有同名系统组与 21030 等预留 ID 冲突。新节点加入时也要更新清单并重建 `/etc/cube-policy/reserved.json`。
 
@@ -42,7 +83,7 @@ cp -r cube-portal/edge .
 bash edge/install
 ```
 
-## 2. 配置网关与门户
+## 3. 配置网关与门户
 
 管理 IP 虚拟主机提供机器接口，Portal 域名只发布网页、OIDC 和接入路径。通过 `LAN` 限制节点上报，不能把管理 IP 的整个虚拟主机作为公网源站。内部 IP 证书需能通过 `curl https://管理IP/-/health/ready/` 验证。
 
@@ -133,8 +174,6 @@ test -n "$ldapnet"
 sed "s|@LDAP@|$ldapnet|g;s/@M@/$M/g;s|@LAN@|$LAN|g;s/@ID@/$ID/g;s/@PORTAL@/$PORTAL/g" internal.template >guard/internal.conf
 set -euo pipefail
 cd /root/lab
-install -m600 portal.secret guard/portal
-install -m600 reader.secret reader
 install -m644 cube-portal/push/relay.py /usr/local/lib/cube-relay.py
 install -d -m755 /etc/cube-policy /usr/local/lib/cube-links
 install -m644 native-group /etc/cube-policy/native-group
@@ -143,26 +182,11 @@ install -m644 cube-portal/bindings/bridge.py /usr/local/lib/cube-links/
 install -m644 cube-portal/bindings/cube-links{.socket,@.service,-cleanup.service,-cleanup.timer} cube-portal/policy/cube-directory* /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now cube-directory.socket cube-links.socket
-cp -r cube-sso/ldap.yml .
-mkdir -p ldap
-cp ldap.env ldap/ldap.env
-cp ldap.yml ldap/compose.yaml
-
-set -euo pipefail
-umask 077
-cd /root/lab
-sed -i 's/443 ssl default_server;/443 ssl;/' /etc/nginx/conf.d/cube.conf
 install -m644 guard/internal.conf /etc/nginx/conf.d/internal.conf
 nginx -t
 systemctl reload nginx
 sleep 1
 curl -fsS https://$M/-/health/ready/ -o /dev/null
-(cd ldap && docker compose -p ldap up -d)
-for i in {1..60};do
-  if timeout 5 openssl s_client -connect "$M:636" -verify_ip "$M" -verify_return_error </dev/null >/dev/null 2>&1;then break;fi
-  sleep 2
-done
-timeout 5 openssl s_client -connect "$M:636" -verify_ip "$M" -verify_return_error </dev/null
 install -d -m755 /etc/cube-policy /etc/cube-links /usr/local/lib/cube-policy /usr/local/share/cube-sessions /usr/local/share/cube-brand
 test -e /etc/cube-links/node || ssh-keygen -q -N "" -f /etc/cube-links/node -t ed25519
 for file in guard/mail-key guard/slo-console;do test -s "$file" || openssl rand -hex 32 >"$file";done
@@ -253,7 +277,17 @@ nginx -t && systemctl reload nginx
 SH
 ```
 
-## 3. 验收与接入
+## 4. 在 M 启用管理节点身份
+
+会修改 PAM、NSS、SSSD、sudo 和 SSH。通过本地控制台或独立维护通道操作，保留当前 root 连接。先在新会话确认应急账号能本地登录。已有 SSSD 或其他身份源时先备份并人工合并，以下首装命令针对干净的管理机。确认 `/etc/cube-policy/nodes.json`、`/root/lab/reader` 和 `/usr/local/share/ca-certificates/cube.crt` 已安装。
+
+```bash
+bash /root/lab/cube-portal/management/install
+```
+
+另开终端以 akadmin 登录管理 IP，核对 `id`、`sudo -n id -u`。若身份查不到，先检查 LDAP 的 636 证书、reader 密码和策略回执。恢复时在本地控制台还原 `m-ssh-before.tar`，核对新增的 `60-cube.conf`、sudo 和 PAM 文件，验证 `sshd -t`、`visudo -c` 后再重新加载 SSH。
+
+## 5. 验收与接入
 
 LDAP 如未就绪，先查看 `docker compose -p ldap -f ldap/compose.yaml logs --tail=80`，确认管理 IP 证书、令牌和 ldap_default 网段。重建 Docker 网络后同步更新 internal.conf 的放行范围。先在 M 上检查。`cube-roles` 和 `cube-enroll` 是按需执行的单元，查退出结果和定时器。
 
@@ -264,19 +298,35 @@ curl -fsS "https://$PORTAL/" -o /dev/null
 journalctl -u cube-policy -u cube-enroll -u cube-roles --no-pager -n 30
 ```
 
-按 [Compute 指南](https://github.com/adm-cube-infra/Compute/blob/main/Deploy.md) 第一节完成管理机 SSH 与回执。
-
 浏览器打开 `https://portal<后缀>.<内网域名>/admin/`，用 akadmin 登录。首次只应看到管理节点和 IAM。创建普通账号，用其实际邮箱获取验证码。检查策略进度到“已生效”，再使用独立浏览器验证普通账号只能访问授权应用。若卡在同步中，查看回执指向的节点和服务，核对证书、时间与 DNS，再看对应服务日志。
 
-无需登记计算节点即可部署 [AI](https://github.com/adm-cube-infra/AI/blob/main/Deploy.md)、[Overleaf](https://github.com/adm-cube-infra/Ayakaleaf/blob/cube-server-pro/Deploy.md)、[Usage](https://github.com/adm-cube-infra/Usage/blob/main/Deploy.md)。反向代理生成器 `app-proxy` 使用首装时生成的 `id.template`，需要各实例先安装自己的本地接收端。若使用两个同类型实例，分别修改目录名、Compose 项目、主机端口和监听地址。每次先登记再部署，最后启用并等待回执。导出的接入配置与实例 ID 绑定，移除重建后需重新领取。
+如需接入计算节点，继续 [Compute 部署](https://github.com/adm-cube-infra/Compute/blob/main/Deploy.md)。无需登记计算节点即可部署 [AI](https://github.com/adm-cube-infra/AI/blob/main/Deploy.md)、[Overleaf](https://github.com/adm-cube-infra/Ayakaleaf/blob/cube-server-pro/Deploy.md)、[Usage](https://github.com/adm-cube-infra/Usage/blob/main/Deploy.md)。反向代理生成器 `app-proxy` 使用首装时生成的 `id.template`，需要各实例先安装自己的本地接收端。若使用两个同类型实例，分别修改目录名、Compose 项目、主机端口和监听地址。每次先登记再部署，最后启用并等待回执。导出的接入配置与实例 ID 绑定，移除重建后需重新领取。
 
-## 4. 更新
+## 6. 更新
 
 备份数据库 `runuser -u postgres -- pg_dump -Fc cube_portal >portal.dump`，保存 `/etc/cube-policy`、`/etc/cube-links`、`guard`、节点目录、认证数据库和各应用密钥。升级时先生成新的输出目录并比对变动，只替换代码和单元，保留运行时的 `registered.json`、首版策略以后的修订和密钥。先执行 `nginx -t`、`systemctl daemon-reload`，再重启发生变化的服务，核对回执。恢复时同时恢复匹配的数据库和配置。
 
-## 5. 可选 Cloudflare Access 和 Tunnel
+## 7. 可选 Cloudflare Access 和 Tunnel
 
-只部署内网可略过本节。先完成 [SSO 的公网身份源步骤](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md)。所有操作限定在本次站点的专用对象。确认域名未占用，保留现有 WARP 注册和其他身份源。公网认证、门户及 Web 应用证书链放在 M 的 `/root/lab/public.crt`，私钥放在 `public.key`，权限 0600。
+只部署内网可略过本节。所有操作限定在本次站点的专用对象。确认域名未占用，保留现有 WARP 注册和其他身份源。公网认证、门户及 Web 应用证书链放在 M 的 `/root/lab/public.crt`，私钥放在 `public.key`，权限 0600。
+
+### 配置认证回调
+
+完成内网登录后，在 authentik 核对 akadmin 的真实邮箱并通过门户的邮箱验证流程更新，避免把默认占位邮箱用于 Access。需要外网的 Web 应用应在登记时填公网地址。先登记至少一个带公网地址的 AI 或 Usage，确保 `Cube Cloudflare lab grants` 已由应用注册创建。仅使用 SSH 时，先在 authentik 后台创建同名 OAuth2 Scope Mapping，Scope 为 `profile`，Expression 填两行 `return {` 和 `}`。
+
+站点管理员将 Cloudflare 团队短名、独立的 OIDC client_id 和 client_secret_file 绝对路径写入 `src/Portal/config.yaml` 的 cloudflare 部分。用下列命令更新门户回调和创建 Access 客户端，只在此部署创建的目录上执行。保持原有 portal.secret 和身份初始化文件，脚本只更新公网相关对象。
+
+```bash
+cd /root/lab
+source site
+umask 077
+test -s guard/cloud-oidc || openssl rand -hex 32 >guard/cloud-oidc
+# client_secret_file 填 /root/lab/guard/cloud-oidc
+editor src/Portal/config.yaml
+( set -a;source auth/.env;set +a;python3 cube-portal/bootstrap/access.py )
+```
+
+确认授权回调只包含自己的团队 URL，OIDC 客户端使用授权码、签名和 PKCE。保留 `Cube Cloudflare lab grants` 的名称和字典结构，后续节点外网开关会更新它。
 
 ### 身份源与 Access 应用
 
@@ -310,9 +360,9 @@ install -d /etc/systemd/system/cube-enroll.service.d
 printf '[Service]\nLoadCredentialEncrypted=cloud:/root/lab/guard/cloud.cred\n' >/etc/systemd/system/cube-enroll.service.d/cloud.conf
 systemctl daemon-reload
 systemctl restart cube-policy
-sed 's/@NODE@/m/g' cube-compute/ssh/sshd.conf >/etc/ssh/cube-external.conf
+sed 's/@NODE@/m/g' cube-portal/management/ssh/sshd.conf >/etc/ssh/cube-external.conf
 echo '@include sshd' >/etc/pam.d/cube-external
-install -m644 cube-compute/ssh/cube-external.service /etc/systemd/system/
+install -m644 cube-portal/management/ssh/cube-external.service /etc/systemd/system/
 sshd -t -f /etc/ssh/cube-external.conf
 systemctl daemon-reload
 systemctl enable --now cube-external

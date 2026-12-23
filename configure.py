@@ -264,6 +264,17 @@ def generate(cfg):
             "ldap-reader": word(p["ldap_reader"]),
         },
     )
+    recovery = p["recovery_user"]
+    check(re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", recovery), "recovery_user")
+    edit("management/install", {"@RECOVERY@": recovery})
+    directory = {"dc=cube,dc=test": p["ldap_base_dn"], "ldap-reader": word(p["ldap_reader"])}
+    edit("management/ssh/activate", {**directory, "recovery=user": "recovery=" + recovery})
+    edit("management/ssh/sssd.conf", {**directory, ldap: ldap + ":" + str(p["ldap_port"])})
+    port = p["tunnel_port"]
+    edit("management/ssh/sshd.conf", {"Port 2222": f"Port {port}"})
+    edit("management/ssh/connections.py", {
+        "0100007F:08AE": f"0100007F:{port:04X}", "uses 2222": f"uses {port}"
+    })
     for f in OUT.rglob("*"):
         if f.is_file() and "/root/lab" in f.read_text():
             edit(f, {"/root/lab": path(p["root"])})
@@ -335,7 +346,7 @@ def generate(cfg):
             )
 
 
-INPUTS = ["policy", "push", "bindings", "database", "enforce", "edge"]
+INPUTS = ["bootstrap", "management", "policy", "push", "bindings", "database", "enforce", "edge"]
 
 
 def main():
@@ -353,6 +364,8 @@ def main():
         parser.error("choose a new output directory")
     try:
         cfg = read(args.config)
+        if isinstance(cfg, dict) and isinstance(cfg.get("portal"), dict):
+            cfg["portal"].setdefault("recovery_user", "user")
         shape(cfg, read(ROOT / "config.example.yaml"))
         with tempfile.TemporaryDirectory(
             dir=None if args.check else target.parent

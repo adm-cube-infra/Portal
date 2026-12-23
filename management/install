@@ -1,0 +1,63 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+[[ $EUID == 0 ]]
+test ! -e /etc/cube-node
+test -s /etc/cube-policy/nodes.json
+test -s /usr/local/share/ca-certificates/cube.crt
+cd /root/lab
+source ./site
+test -s reader
+getent -s files passwd @RECOVERY@ >/dev/null
+test ! -s /etc/sssd/sssd.conf
+for cmd in sshd visudo makedb sssd; do command -v "$cmd" >/dev/null; done
+for db in /var/lib/misc/passwd.db /var/lib/misc/group.db; do
+    if [[ -e $db || -L $db ]]; then echo "Existing NSS database: $db" >&2; exit 1; fi
+done
+sshd -t
+visudo -c
+systemctl start cube-roles
+test -f m-ssh-before.tar || tar cf m-ssh-before.tar -C / etc/{sssd,pam.d,ssh,nsswitch.conf,sudoers.d}
+install -d -m755 /usr/local/lib/cube-node
+install -m644 cube-portal/management/ssh/{connections,replica}.py cube-portal/policy/nodeproof.py /usr/local/lib/cube-node/
+install -m755 cube-portal/management/ssh/ssh-check /usr/local/sbin/cube-ssh
+install -m644 cube-portal/management/agent/agent.py /usr/local/lib/cube-agent.py
+install -m644 cube-portal/management/agent/cube-local-proof.service /etc/systemd/system/
+echo m >/etc/cube-node
+python3 - <<'PY'
+from pathlib import Path
+import json
+Path('/etc/cube-telemetry').write_text(json.load(open('/etc/cube-policy/nodes.json'))['m'])
+Path('/etc/sssd/sssd.conf').write_text(Path('cube-portal/management/ssh/sssd.conf').read_text().replace('@NODE@','m')+'\nldap_default_authtok = '+Path('reader').read_text().strip()+'\n')
+PY
+nginx -t;systemctl reload nginx
+for responder in nss pam ssh;do systemctl disable --now sssd-$responder.socket || true;done
+systemctl daemon-reload
+systemctl enable --now sssd
+systemctl restart sssd
+python3 -I /usr/local/lib/cube-node/replica.py
+python3 - <<'PY'
+from pathlib import Path
+for name in ['sshd','sudo','sudo-i']:
+    p=Path('/etc/pam.d/'+name)
+    s=p.read_text()
+    if 'cube-ssh' not in s:
+        s+='\naccount required pam_exec.so quiet '+('' if name=='sshd' else 'seteuid ')+'/usr/local/sbin/cube-ssh\n'
+        if name!='sshd':s+='session optional pam_exec.so quiet seteuid /usr/bin/python3 -I /usr/local/lib/cube-node/connections.py mark\n'
+        p.write_text(s)
+p=Path('/etc/pam.d/common-session')
+if 'pam_mkhomedir.so' not in p.read_text():
+    with p.open('a') as f:f.write('\nsession optional pam_mkhomedir.so\n')
+PY
+bash cube-portal/management/ssh/pam-password
+bash cube-portal/management/ssh/activate
+bash cube-portal/management/sudo/install-full
+install -m644 cube-portal/management/ssh/ssh.conf /etc/ssh/sshd_config.d/60-cube.conf
+bash cube-portal/management/local-account
+sshd -t
+visudo -c >/dev/null
+systemctl reload ssh
+systemctl restart cube-push
+systemctl start cube-local-proof.service
+getent passwd akadmin
+systemctl is-active ssh sssd cube-push

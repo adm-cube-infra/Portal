@@ -41,6 +41,28 @@ class ConfigTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode == 0, success, result.stderr)
 
+    def test_management_without_compute(self):
+        self.data["portal"].update(recovery_user="rescue", tunnel_port=3222, ldap_port=1636)
+        self.render()
+        root = self.target / "management"
+        self.assertIn("recovery=rescue", (root / "ssh/activate").read_text())
+        self.assertIn("ldaps://id.campus.example.net:1636", (root / "ssh/sssd.conf").read_text())
+        self.assertIn("Port 3222", (root / "ssh/sshd.conf").read_text())
+        self.assertIn("0100007F:0C96", (root / "ssh/connections.py").read_text())
+        self.assertIn("cube-sudo-m", (root / "sudo/install-full").read_text())
+        self.assertIn("--local", (root / "agent/cube-local-proof.service").read_text())
+        for name in ("install", "ssh/activate", "ssh/pam-password", "sudo/install-full", "local-account"):
+            script = root / name
+            subprocess.run(["bash", "-n", script], check=True)
+            self.assertNotIn("cube-compute/", script.read_text())
+            self.assertNotIn("pre-cache", script.read_text())
+        self.assertIn("passwd rescue", (root / "install").read_text())
+        self.assertTrue((self.target / "bootstrap/portal.py").is_file())
+
+    def test_recovery_name_not_shell_input(self):
+        self.data["portal"]["recovery_user"] = "user; exit"
+        self.render(False)
+
     def test_invalid(self):
         self.render(False, "site: {}\n")
         self.render(False, "typo: true\n")

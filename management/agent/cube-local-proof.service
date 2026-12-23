@@ -1,0 +1,7 @@
+[Unit]
+Description=Reconcile local sessions and read back management SSH policy
+After=sssd.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-agent.py --local
+TimeoutStartSec=65
