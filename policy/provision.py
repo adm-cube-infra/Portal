@@ -32,11 +32,10 @@ def check(app):
     network = ipaddress.ip_network("192.0.2.0/24")
     if (
         not re.fullmatch("[1-9][0-9]{0,2}", n)
-        or int(n) < 3
         or app["id"] != "c" + n
         or ip not in network
         or ip in (network.network_address, network.broadcast_address)
-        or app["dns"] != "server" + n
+        or not re.fullmatch("[a-z][a-z0-9-]{0,39}", app["dns"])
     ):
         raise ValueError("node")
     return n
@@ -80,7 +79,10 @@ def publish(db):
         new.append(a)
     atomic(policy / "registered.json", json.dumps(new))
     base = json.loads((policy / "applications.json").read_text())
-    atomic(cluster / "applications.json", json.dumps(base + new))
+    atomic(
+        cluster / "applications.json",
+        json.dumps(enroll.engine.merge_catalog(base, new)),
+    )
     run("python3", "scripts/topology.py", "render")
     run("docker", "compose", "up", "-d", "--no-deps", "--no-build", "--wait", "web")
     run("systemctl", "restart", "cube-check", "cube-policy", "cube-push")
@@ -88,11 +90,28 @@ def publish(db):
     run("systemctl", "restart", "cube-push")
 
 
+def pin_host(ip, key=None):
+    ip = str(ipaddress.IPv4Address(ip))
+    address = ip if SSH_PORT == 22 else f"[{ip}]:{SSH_PORT}"
+    file = Path("/etc/cube-links/known_hosts")
+    lines = file.read_text().splitlines() if file.exists() else []
+    lines = [s for s in lines if not s.startswith(address + " ")]
+    if key:
+        if not re.fullmatch("ssh-ed25519 [A-Za-z0-9+/]{68}", key):
+            raise ValueError("host key")
+        lines.append(address + " " + key)
+    atomic(file, "".join(s + "\n" for s in lines))
+
+
+SSH_PORT = 22
+
+
 def authorize(r):
     app = r["app"]
     n = check(app)
     node = app["id"]
     ip = app["host"]
+    pin_host(ip, r["public_keys"]["host"])
     live = lab / node / "live"
     secret = lab / node / "secrets" / "collector"
     secret.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -240,6 +259,7 @@ def process(db, r):
         usage(phase != "disable")
         change(dict(enable="active", maintain="maintenance", disable="disabled")[phase])
     elif phase == "cancelling":
+        pin_host(r["app"]["host"])
         # Only touch the identities created by this enrollment on the controller.
         for home in [Path("/home/usage" + n), Path("/var/lib/cube-watch" + n)]:
             try:
@@ -281,6 +301,7 @@ def process(db, r):
                 )
         enroll.finish_cancel(db, node, actor, r["join_origin"])
     elif phase == "detaching":
+        pin_host(r["app"]["host"])
         usage(False)
         for path in [Path("/home/usage" + n), Path("/var/lib/cube-watch" + n)]:
             (path / ".ssh/authorized_keys").unlink(missing_ok=True)
@@ -300,8 +321,24 @@ def process(db, r):
         change("prepared", "请在节点执行安装命令刷新采集凭据")
 
 
+def seed(db):
+    from psycopg.types.json import Jsonb
+
+    present = {r["id"] for r in db.execute("SELECT id FROM enrolled")}
+    for key, app in enroll.engine.SEEDS.items():
+        if key in present:
+            continue
+        check(app)
+        db.execute(
+            """INSERT INTO enrolled(id,ip,app,phase,operator)
+            VALUES(%s,%s,%s,'new','bootstrap') ON CONFLICT(id) DO NOTHING""",
+            (key, app["host"], Jsonb(dict(app, registered=True))),
+        )
+
+
 def main():
     with storage.connect(named=True) as db:
+        seed(db)
         r = db.execute(
             """SELECT *, updated < now() - interval '30 minutes' expired FROM enrolled
             WHERE phase IN ('cancelling','claimed','verifying','publish','unpublish','enable','disable','maintain','detaching','rotate')

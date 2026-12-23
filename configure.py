@@ -37,6 +37,15 @@ def shape(cfg, example, key="config"):
         return
     check(type(cfg) is type(example), key)
     if isinstance(cfg, dict):
+        if key == "config.nodes":
+            check(bool(cfg), "at least one compute node")
+            for name, node in cfg.items():
+                check(
+                    isinstance(name, str) and re.fullmatch(r"c[1-9][0-9]{0,2}", name),
+                    "node id",
+                )
+                shape(node, example["c1"], key + "." + name)
+            return
         check(cfg.keys() == example.keys(), key + " (missing or unknown fields)")
         for k, v in example.items():
             shape(cfg[k], v, key + "." + k)
@@ -173,11 +182,16 @@ def generate(cfg):
     check(len(set(ports.values())) == len(ports), "duplicate application port")
     addresses = {addr}
     catalog = json.loads((OUT / "policy/applications.json").read_text())
-    gids = set()
+    # The template carries only service definitions and example nodes.
+    catalog = [
+        dict(id=name, watch=name[1:], externalMode="separate", registered=True)
+        for name in sorted(cfg["nodes"], key=lambda k: int(k[1:]))
+    ] + [a for a in catalog if "host" not in a or a["id"] == "m"]
+    gids = {31200}
     for app in catalog:
         key = app["id"]
-        if key in cfg["nodes"]:
-            node = cfg["nodes"][key]
+        if key == "m" or key in cfg["nodes"]:
+            node = cfg["management"] if key == "m" else cfg["nodes"][key]
             check(
                 re.fullmatch("[a-z][a-z0-9-]{0,39}", node["dns"])
                 and node["title"].strip(),
@@ -195,6 +209,11 @@ def generate(cfg):
             app.update(node)
         if key in ports:
             app["port"] = ports[key]
+        if "host" in app:
+            for offset in [10, 40] if key == "m" else [10, 30, 40]:
+                gid = app["gid"] + offset
+                check(30000 <= gid < 65534 and gid not in gids, "derived gid")
+                gids.add(gid)
         for field in ("gid", "usageGid"):
             if field in app:
                 v = app[field]
@@ -211,7 +230,10 @@ def generate(cfg):
     )
     edit(
         "policy/provision.py",
-        {"127.0.0.1:14338": "127.0.0.1:" + str(p["usage_db_port"])},
+        {
+            "127.0.0.1:14338": "127.0.0.1:" + str(p["usage_db_port"]),
+            "SSH_PORT = 22": "SSH_PORT = " + str(p["ssh_port"]),
+        },
     )
     write(
         "policy/applications.json",

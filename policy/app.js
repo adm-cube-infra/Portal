@@ -1102,7 +1102,7 @@ $("#directory-export").onclick = async (e) => {
   }
 };
 
-const nodeLabels={cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",rotate:"等待轮换凭据",update:"等待更新组件"};
+const nodeLabels={new:"待接入",cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",rotate:"等待轮换凭据",update:"等待更新组件"};
 const nodeOps={cancel:"取消本次接入",publish:"开通外网 SSH",unpublish:"撤下外网 SSH",ticket:"重新签发令牌",enable:"确认启用",maintain:"进入维护",disable:"停用",detach:"解除接入",archive:"归档",retry:"重试",rotate:"轮换凭据",update:"更新组件"};
 let nodePoll,nodeBusy=false;
 async function nodes(data={op:"list"}) {
@@ -1127,14 +1127,14 @@ async function nodes(data={op:"list"}) {
       current.title+" · "+nodeLabels[current.phase]+"，完成后可接入下一台。":"";
     for(const input of $("#nodes-register").querySelectorAll("input"))input.disabled=!!occupant;
     $("#node-cards").innerHTML=items.map(r=>{
-      const ops=({cancelled:["ticket"],publish:["unpublish"],ticket:["ticket"],failed:/^(enable|disable|maintain|detaching|rotate|publish|unpublish) \//.test(r.detail)?["retry"]:["retry","ticket"],ready:["enable","disable"],active:["maintain","disable"],maintenance:["enable","disable","rotate","update"],disabled:["enable","detach"],detached:["archive","ticket"],archived:["ticket"]})[r.phase]||[];
+      const ops=({new:["ticket"],cancelled:["ticket"],publish:["unpublish"],ticket:["ticket"],failed:/^(enable|disable|maintain|detaching|rotate|publish|unpublish) \//.test(r.detail)?["retry"]:["retry","ticket"],ready:["enable","disable"],active:["maintain","disable"],maintenance:["enable","disable","rotate","update"],disabled:["enable","detach"],detached:["archive","ticket"],archived:["ticket"]})[r.phase]||[];
       if(r.canCancel)ops.push("cancel");
       if(r.phase==="active")ops.push(r.wan?"unpublish":"publish");
       if(r.wan&&(r.phase==="maintenance"||(r.phase==="failed"&&r.detail.startsWith("publish / "))))ops.push("unpublish");
       const hint = r.phase==="ticket"&&!r.valid?(r.detail||"令牌已过期，请重新签发"):({prepared:"在节点继续执行 python3 /root/cube-join.py",update:"在节点执行安装命令更新组件",installing:"如执行中断，在节点重新运行安装命令"})[r.phase]||"";
-      return '<section><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong><p>'+esc(r.ip)+(r.wan?" · server"+esc(r.id.slice(1))+"-test.external.example.org":"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
-        ops.map(op=>'<button type="button" data-node="'+esc(r.id)+'" data-epoch="'+r.epoch+'" data-op="'+op+'" '+(blocked||(occupant&&r.id!==occupant&&joinOps.includes(op))?'disabled':'')+'>'+(op==='cancel'&&r.phase==='cancel_failed'?'重试撤销':nodeOps[op])+'</button>').join("")+'</section>';
-    }).join("")||"暂无新接入记录";
+      return '<section><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong><p>'+esc(r.ip)+(r.wan?" · "+esc(r.dns)+"-test.external.example.org":"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
+        ops.map(op=>'<button type="button" data-node="'+esc(r.id)+'" data-epoch="'+r.epoch+'" data-op="'+op+'" '+(blocked||(occupant&&r.id!==occupant&&joinOps.includes(op))?'disabled':'')+'>'+(op==='cancel'&&r.phase==='cancel_failed'?'重试撤销':(op==="ticket"&&r.phase==="new"?"签发令牌":nodeOps[op]))+'</button>').join("")+'</section>';
+    }).join("")||"暂无计算节点";
     $("#node-events").innerHTML=events.map(x=>'<p>'+esc([x.stamp,x.node,x.actor,nodeLabels[x.phase],x.detail].join(' · '))+'</p>').join("");
     if(!items.some(x=>x.phase==="ticket"&&x.valid&&x.id===$("#join-code").dataset.node)){$("#join-code").hidden=true;$("#join-token").value=""}
   }catch(e){$("#nodes-register button").disabled=true;$("#node-cards").replaceChildren();$("#node-error").textContent=e.message}

@@ -10,9 +10,39 @@ ROOT = Path("/var/lib/cube-policy")
 FILE = ROOT / "current.json"
 APPS = json.loads(Path(__file__).with_name("applications.json").read_text())
 
+SEEDS = {a["id"]: dict(a) for a in APPS if "host" in a and a["id"] != "m"}
+
+
+def merge_catalog(base, nodes):
+    # A deployed node owns its identity even after a config re-render.
+    incoming = {a["id"]: a for a in nodes}
+    if len(incoming) != len(nodes) or any(
+        not re.fullmatch(r"c[1-9][0-9]{0,2}", n) for n in incoming
+    ):
+        raise ValueError("重复的接入节点")
+    result = []
+    for app in base:
+        row = incoming.pop(app["id"], None)
+        if row is not None and (
+            app["id"] == "m"
+            or "host" not in app
+            or any(
+                row.get(k) != app.get(k)
+                for k in ("host", "watch", "gid", "usageGid", "dns")
+            )
+        ):
+            raise ValueError("初始化目录与已接入节点冲突")
+        result.append(row if row is not None else app)
+    return result + list(incoming.values())
+
+
+for seed in APPS:
+    if seed["id"] in SEEDS and seed.get("registered"):
+        seed["retired"] = True  # pending nodes cannot block rollout receipts
+
 extra = Path(__file__).with_name("registered.json")
 if extra.is_file():
-    APPS += json.loads(extra.read_text())
+    APPS = merge_catalog(APPS, json.loads(extra.read_text()))
 BY_ID = {a["id"]: a for a in APPS}
 COMPUTE = {k: a for k, a in BY_ID.items() if "host" in a and k != "m"}
 WATCH = {a["watch"]: k for k, a in COMPUTE.items()}
@@ -35,7 +65,7 @@ for k, a in COMPUTE.items():
         raise ValueError("Usage 节点 ID 最长 16 个字符")
     if not re.fullmatch("[a-z0-9]{1,16}", a["watch"]):
         raise ValueError("监听账号无效")
-    if not a.get("registered"):
+    if not a.get("retired"):
         BINDINGS[k] = a["title"] + " SSH"
     if "usageGid" in a:
         BINDINGS["records-" + k] = "Usage · " + a["title"] + "记录"
@@ -204,7 +234,7 @@ if (
 LOCAL_GROUPS = {
     TARGETS[k]
     for n, a in COMPUTE.items()
-    if a.get("registered")
+    if a.get("registered") and not a.get("directoryGroups")
     for k in [*a["fields"], USAGE_NODES[n]]
 }
 WATCH = {i: n for i, n in WATCH.items() if not COMPUTE[n].get("retired")}
@@ -355,10 +385,12 @@ def evaluate(config, user):
             )
     for n, app in COMPUTE.items():
         if app.get("registered"):
-            if not config.get("node_states", {}).get(n) or app.get("retired"):
+            if not config.get("node_states", {}).get(
+                n, app.get("initialActive", False)
+            ) or app.get("retired"):
                 for k in [*app["fields"], USAGE_NODES[n]]:
                     block(k, "节点尚未启用")
-            if not config.get("node_public", {}).get(n):
+            if not config.get("node_public", {}).get(n, app.get("initialWan", False)):
                 block(EXTERNAL[n], "未配置外网接入")
     for admin, key in REQUIRES.items():
         if result[admin]["value"] and not result[key]["value"]:

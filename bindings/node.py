@@ -15,10 +15,6 @@ protected = {
     "local-only",
     "nobody",
     "cube-policy",
-    "usage1",
-    "usage2",
-    "cube-watch1",
-    "cube-watch2",
 }
 
 
@@ -129,6 +125,15 @@ def shadow(login):
     )
 
 
+def refresh_identity():
+    call(
+        "/usr/bin/python3",
+        "-I",
+        "/usr/local/lib/cube-node/replica.py",
+        "--refresh-local",
+    )
+
+
 def set_mapping(name, fields):
     current = overrides().get(name)
     if current != fields:
@@ -191,6 +196,7 @@ def rollback():
             raise RuntimeError("account verification")
     if j["op"] != "bind":
         set_mapping(name, j["mapping"])
+    refresh_identity()
     if passwd("sss", name)[2:6] != j["target"][2:6]:
         raise RuntimeError("directory verification")
     file = root / (uid + ".json")
@@ -223,6 +229,7 @@ def apply(r, op, source, held, login, spare, password):
             )
         call("usermod", "-u", spare, held)
         override(name, uid, gid, r["home"])
+        refresh_identity()
         if (
             call("id", "-u", name).stdout.strip() != uid
             or call("getent", "passwd", uid).stdout.split(":")[0] != name
@@ -237,6 +244,7 @@ def apply(r, op, source, held, login, spare, password):
             override(name, *r["base"], "/home/cube-" + name + "-" + r["base"][0])
         else:
             set_mapping(name, None)
+        refresh_identity()
         if passwd("sss", name)[2:4] != r["base"]:
             raise RuntimeError()
     parked = passwd("files", held)
@@ -303,6 +311,7 @@ def run(d):
     if (
         not valid.fullmatch(name)
         or name in protected
+        or re.fullmatch(r"(?:usage|cube-watch)[0-9]+", name)
         or Path("/etc/cube-node").read_text().strip() != d["app"]
     ):
         raise ValueError()
@@ -320,6 +329,7 @@ def run(d):
         if (
             valid.fullmatch(a[0])
             and a[0] not in protected
+            and not re.fullmatch(r"(?:usage|cube-watch)[0-9]+", a[0])
             and not a[0].startswith("cubehold")
             and 1000 < int(a[2]) < 60000
             and 1000 <= int(a[3]) < 60000

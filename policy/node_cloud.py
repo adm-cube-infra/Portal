@@ -12,9 +12,9 @@ def check(ok, msg):
 
 def reconcile(db, r):
     node = r["id"]
-    check(re.fullmatch("c[1-9][0-9]{0,2}", node) and int(node[1:]) >= 3, "node")
+    check(re.fullmatch("c[1-9][0-9]{0,2}", node), "node")
     cfg = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "cloud").read_text())
-    host = f"server{node[1:]}-test.external.example.org"
+    host = f"{r['app']['dns']}-test.external.example.org"
     name = f"cube-{node}-test"
     claim = "ssh_external_" + node
     resources = r["resources"]
@@ -60,7 +60,10 @@ def reconcile(db, r):
                 app.get("domain") or "",
                 *[x.get("uri", "") for x in app.get("destinations", [])],
             ]:
-                check(entry.split("/")[0] not in (host, "*.external.example.org"), "access")
+                check(
+                    entry.split("/")[0] not in (host, "*.external.example.org"),
+                    "access",
+                )
         resources["host"] = host
         return save("已核对域名与资源归属")
     check(resources["host"] == host, "ownership")
@@ -115,7 +118,8 @@ def reconcile(db, r):
             idp["type"] == "oidc"
             and idp["name"] == "Cube ID Test"
             and c["client_id"] == "cloudflare-access-test"
-            and c["auth_url"] == "https://id-test.external.example.org/application/o/authorize/"
+            and c["auth_url"]
+            == "https://id-test.external.example.org/application/o/authorize/"
             and c["pkce_enabled"],
             "idp",
         )

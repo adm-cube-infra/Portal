@@ -43,6 +43,14 @@ python3 -m unittest test_config
 - `credentials/` 下的 portal、config、smtp、mail-key 和 slo-console 对应 `portal.root/guard/` 下的同名文件。reader 对应 `portal.root/reader`，iam-summary 对应 `portal.root/unified/secrets/iam-summary`。Cloudflare 的 cloud 和 access 只供相应管理服务的 LoadCredential 读取。未设置的密钥路径沿用目标端已有凭据。未填写发件账号时不会进行 SMTP 登录。
 - `portal.dsn` 用于运行时 PostgreSQL 连接，使用 peer 或受保护的客户端凭据。历史迁移工具独立运行。修改边缘接收端地址或端口时，已有 sender 配置也须同步更新。
 
+## 计算节点生命周期
+
+`management` 单独配置管理节点。示例的 `nodes` 只包含 `c1`。配置中的计算节点首次登记为待接入，在门户签发令牌后按正常流程认领、核验并启用。新增节点从可用编号中依次分配，默认示例之后为 `c2`。未完成接入的节点不参与已启用节点的回执统计。
+
+无论由配置初始化还是在门户登记，节点共用启停、维护、组件更新、采集凭据轮换、外网开关、解除和归档流程。超级管理员可以分别关联每台节点上的本地 SSH 身份和历史用量。升级保留 PostgreSQL 的接入记录及运行目录的 `registered.json`，同一节点只展示一次。变更已接入节点的地址、组号或 DNS 前先核对现有登记。
+
+管理端需要专用 Ed25519 密钥对 `/etc/cube-links/node` 和 `node.pub`。私钥由管理端保管。将渲染后的 `bindings/node.py` 和两个 `cube-links-recover` 单元随 Compute 接入包放入 `bindings/`。新节点认领时提交 SSH 主机公钥，管理端严格核对后再执行关联命令。
+
 ## 集成环境
 
 部署前请替换示例地址、域名和节点配置，单独提供密钥、证书与环境变量。跨服务安装脚本和现场运维资料由部署环境单独管理。

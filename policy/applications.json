@@ -8,20 +8,7 @@
     "dns": "server1",
     "watch": "1",
     "usageGid": 31121,
-    "usageLabel": "Lab-Compute-1",
-    "legacyIndex": 1
-  },
-  {
-    "id": "c2",
-    "externalMode": "separate",
-    "title": "计算节点 2",
-    "host": "192.0.2.159",
-    "gid": 31102,
-    "dns": "server2",
-    "watch": "2",
-    "usageGid": 31122,
-    "usageLabel": "Lab-Compute-2",
-    "legacyIndex": 2
+    "usageLabel": "Lab-Compute-1"
   },
   {
     "id": "m",

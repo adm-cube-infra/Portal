@@ -99,7 +99,7 @@ def admin(data, actor, config):
         if op == "list":
             items = list(
                 db.execute(
-                    """SELECT id,host(ip) ip,phase,join_origin,wan,app->>'title' title,detail,operator,revision,epoch,to_char(updated,'YYYY-MM-DD HH24:MI:SS') updated,expiry>now() valid FROM enrolled ORDER BY id"""
+                    """SELECT id,host(ip) ip,phase,join_origin,wan,app->>'dns' dns,app->>'title' title,detail,operator,revision,epoch,to_char(updated,'YYYY-MM-DD HH24:MI:SS') updated,expiry>now() valid FROM enrolled ORDER BY length(id), id"""
                 )
             )
             for item in items:
@@ -137,13 +137,22 @@ def admin(data, actor, config):
             ).fetchone():
                 raise ValueError("节点已登记。")
             n = next(
-                i
-                for i in range(3, 600)
-                if "c" + str(i) not in engine.BY_ID
-                and not db.execute(
-                    "SELECT 1 FROM enrolled WHERE id=%s", ("c" + str(i),)
-                ).fetchone()
+                (
+                    i
+                    for i in range(1, 600)
+                    if "c" + str(i) not in engine.BY_ID
+                    and all(a.get("dns") != "server" + str(i) for a in engine.APPS)
+                    and not set(engine.GIDS.values()).intersection(
+                        32000 + i * 50 + j for j in (0, 10, 20, 30, 40)
+                    )
+                    and not db.execute(
+                        "SELECT 1 FROM enrolled WHERE id=%s", ("c" + str(i),)
+                    ).fetchone()
+                ),
+                None,
             )
+            if n is None:
+                raise ValueError("没有可用的节点编号或组号。")
             node = "c" + str(n)
             app = dict(
                 id=node,
@@ -153,7 +162,7 @@ def admin(data, actor, config):
                 usageGid=32020 + n * 50,
                 watch=str(n),
                 dns="server" + str(n),
-                externalMode="off",
+                externalMode="separate",
                 registered=True,
             )
             db.execute(
@@ -168,7 +177,14 @@ def admin(data, actor, config):
             if not row or row["epoch"] != data["epoch"]:
                 raise ValueError("状态已更新，请刷新。")
             allowed = {
-                "ticket": {"ticket", "failed", "detached", "archived", "cancelled"},
+                "ticket": {
+                    "new",
+                    "ticket",
+                    "failed",
+                    "detached",
+                    "archived",
+                    "cancelled",
+                },
                 "retry": {"failed"},
                 "cancel": CANCELLABLE if row["join_origin"] else set(),
                 "enable": {"ready", "maintenance", "disabled"},
@@ -316,7 +332,7 @@ def machine(data, ip):
                 raise PermissionError()
             check_slot(db, node)
             keys = data["keys"]
-            if set(keys) != {"stream", "watch"} or any(
+            if set(keys) != {"stream", "watch", "host"} or any(
                 not re.fullmatch(
                     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}", x
                 )
@@ -347,6 +363,11 @@ def machine(data, ip):
                 reader=(
                     Path(__import__("os").environ["CREDENTIALS_DIRECTORY"])
                     / "join-reader"
+                )
+                .read_text()
+                .strip(),
+                linkkey=(
+                    Path(__import__("os").environ["CREDENTIALS_DIRECTORY"]) / "link-key"
                 )
                 .read_text()
                 .strip(),

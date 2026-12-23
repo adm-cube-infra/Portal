@@ -35,7 +35,13 @@ elif data.get("action") == "sync-external":
                 cfg, dict(uuid=uid, owner=uid == e.OWNER, posix=True, is_active=True)
             )[e.EXTERNAL[node]]["value"]:
                 sys.exit(1)
-    data["enabled"] = cfg["node_public"]
+    # Existing directory-backed groups and claims continue through the POSIX projector.
+    data["members"] = {
+        n: v
+        for n, v in data["members"].items()
+        if not e.COMPUTE[n].get("directoryGroups")
+    }
+    data["enabled"] = {n: cfg["node_public"][n] for n in data["members"]}
 elif data.get("action") == "create":
     reserved = json.loads(Path("/etc/cube-policy/reserved.json").read_text())
     if data["username"] in reserved["names"]:
