@@ -1,5 +1,13 @@
 # Cube Portal
 
+## Cube 版本说明
+
+成员可以在个人中心查看已授权的应用和计算节点、管理 SSH 公钥，并分别查看网页与 SSH 会话。管理员分配角色时可以预览最终权限，再跟踪策略从提交到生效的进度。
+
+[Cube SSO](https://github.com/adm-cube-infra/SSO) 负责登录认证，Portal 决定账号可以访问哪些资源。[应用目录](policy/applications.json) 定义初始入口，新增计算节点可在门户登记并通过 [Cube Compute](https://github.com/adm-cube-infra/Compute) 接入。
+
+## 组件概览
+
 个人中心与 IAM 管理控制台，负责账号、角色、应用授权、会话管理和策略下发。
 
 | 子目录 | 内容 |
