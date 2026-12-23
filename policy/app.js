@@ -227,7 +227,7 @@ function select(key) {
   $("#remove").hidden = !role || (!key && !all.length) || key === "";
   id = global
     ? null
-    : role && key === ""
+    : role && (key === "" || !all.length)
       ? ""
       : all.find(([k]) => k === key)?.[0] || all[0]?.[0];
   accountControls();
