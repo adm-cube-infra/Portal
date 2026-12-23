@@ -99,10 +99,15 @@ def admin(data, actor, config):
         if op == "list":
             items = list(
                 db.execute(
-                    """SELECT id,host(ip) ip,phase,join_origin,wan,app->>'dns' dns,app->>'title' title,detail,operator,revision,epoch,to_char(updated,'YYYY-MM-DD HH24:MI:SS') updated,expiry>now() valid FROM enrolled ORDER BY length(id), id"""
+                    """SELECT id,host(ip) ip,phase,join_origin,wan,public_keys->>'host' host_key,app->>'dns' dns,app->>'title' title,detail,operator,revision,epoch,to_char(updated,'YYYY-MM-DD HH24:MI:SS') updated,expiry>now() valid FROM enrolled ORDER BY length(id), id"""
                 )
             )
             for item in items:
+                key = item.pop("host_key")
+                if key:
+                    blob = base64.b64decode(key.split()[1], validate=True)
+                    digest_bytes = hashlib.sha256(blob).digest()
+                    item["hostFingerprint"] = "SHA256:" + base64.b64encode(digest_bytes).decode().rstrip("=")
                 item["canCancel"] = (
                     bool(item.pop("join_origin")) and item["phase"] in CANCELLABLE
                 )

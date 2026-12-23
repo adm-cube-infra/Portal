@@ -1133,6 +1133,7 @@ async function nodes(data={op:"list"}) {
       if(r.wan&&(r.phase==="maintenance"||(r.phase==="failed"&&r.detail.startsWith("publish / "))))ops.push("unpublish");
       const hint = r.phase==="ticket"&&!r.valid?(r.detail||"令牌已过期，请重新签发"):({prepared:"在节点继续执行 python3 /root/cube-join.py",update:"在节点执行安装命令更新组件",installing:"如执行中断，在节点重新运行安装命令"})[r.phase]||"";
       return '<section><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong><p>'+esc(r.ip)+(r.wan?" · "+esc(r.dns)+"-test.external.example.org":"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
+        (r.hostFingerprint?'<p>SSH 主机指纹（ED25519） <code style="overflow-wrap:anywhere">'+esc(r.hostFingerprint)+'</code></p>':'')+
         ops.map(op=>'<button type="button" data-node="'+esc(r.id)+'" data-epoch="'+r.epoch+'" data-op="'+op+'" '+(blocked||(occupant&&r.id!==occupant&&joinOps.includes(op))?'disabled':'')+'>'+(op==='cancel'&&r.phase==='cancel_failed'?'重试撤销':(op==="ticket"&&r.phase==="new"?"签发令牌":nodeOps[op]))+'</button>').join("")+'</section>';
     }).join("")||"暂无计算节点";
     $("#node-events").innerHTML=events.map(x=>'<p>'+esc([x.stamp,x.node,x.actor,nodeLabels[x.phase],x.detail].join(' · '))+'</p>').join("");
