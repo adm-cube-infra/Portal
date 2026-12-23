@@ -71,7 +71,7 @@ systemctl enable --now cube-inbox.service
 systemctl is-active cube-inbox.service
 ```
 
-验收时在门户网页用 `lin@campus.test` 申请验证码，在 M 以 root 执行 `python3 /root/lab/src/Portal/lab/read-code.py lin@campus.test`，将一次性验证码填回原网页。收件箱仅在内存保留最近一次验证码，读取即删除。转正式环境时先改用实际 SMTP、重新生成并安装 `credentials/smtp`、重启 cube-policy，再执行 `systemctl disable --now cube-inbox`。
+安装后先完成第 2 至 4 节。第 5 节说明如何选择未占用的用户名、生成测试邮箱并读取验证码。收件箱仅在内存保留最近一次验证码，读取即删除。转正式环境时先改用实际 SMTP、重新生成并安装 `credentials/smtp`、重启 cube-policy，再执行 `systemctl disable --now cube-inbox`。
 
 ## 2. 在用节点与数据库
 
@@ -328,9 +328,38 @@ curl -fsS "https://$PORTAL/" -o /dev/null
 journalctl -u cube-policy -u cube-enroll -u cube-roles --no-pager -n 30
 ```
 
-浏览器打开 `https://portal<后缀>.<内网域名>/admin/`，用 akadmin 登录。首次只应看到管理节点和 IAM。创建普通账号，用其实际邮箱获取验证码。检查策略进度到“已生效”，再使用独立浏览器验证普通账号只能访问授权应用。若卡在同步中，查看回执指向的节点和服务，核对证书、时间与 DNS，再看对应服务日志。
+浏览器打开 `https://portal<后缀>.<内网域名>/admin/`，用 akadmin 登录。首次只应看到管理节点和 IAM。创建普通账号前，先在 M 检查用户名。第 2 节收集的本地用户名和组名均已保留，即使计算节点还没有接入，创建同名 Cube ID 也会提示“该账号已被系统保留”。用户名和邮箱分别填写，无需与现有 Linux 登录名一致。不要删除保留项或改动原账号。
 
-如需接入计算节点，继续 [Compute 部署](https://github.com/adm-cube-infra/Compute/blob/main/Deploy.md)。无需登记计算节点即可部署 [AI](https://github.com/adm-cube-infra/AI/blob/main/Deploy.md)、[Overleaf](https://github.com/adm-cube-infra/Ayakaleaf/blob/cube-server-pro/Deploy.md)、[Usage](https://github.com/adm-cube-infra/Usage/blob/main/Deploy.md)。反向代理生成器 `app-proxy` 使用首装时生成的 `id.template`，需要各实例先安装自己的本地接收端。若使用两个同类型实例，分别修改目录名、Compose 项目、主机端口和监听地址。每次先登记再部署，最后启用并等待回执。导出的接入配置与实例 ID 绑定，移除重建后需重新领取。
+使用隔离收件箱验收时，在 M 的同一个 root 终端执行以下两步。正式环境请使用未被占用的用户名和成员实际可收信的邮箱。
+
+1. 生成一组测试值。在门户用户管理中新建用户，分别填入输出的用户名和邮箱，确认列表中没有同名 Cube ID，再点击“发送验证码”。
+
+```bash
+test_user=$(python3 - <<'PYNAME'
+import json, secrets
+from pathlib import Path
+reserved = set(json.loads(Path("/etc/cube-policy/reserved.json").read_text())["names"])
+while True:
+    name = "check-" + secrets.token_hex(4)
+    if name not in reserved:
+        print(name)
+        break
+PYNAME
+)
+test -n "$test_user" || exit 1
+test_email="$test_user@campus.test"
+printf '用户名 %s\n邮箱 %s\n' "$test_user" "$test_email"
+```
+
+2. 收到发送成功提示后，在原终端读取验证码。填回网页，设置初始密码并提交。验证码只可读取一次。
+
+```bash
+python3 /root/lab/src/Portal/lab/read-code.py "$test_email"
+```
+
+检查策略进度到“已生效”，再使用独立浏览器验证普通账号只能访问授权应用。若卡在同步中，查看回执指向的节点和服务，核对证书、时间与 DNS，再看对应服务日志。
+
+如需接入计算节点，继续 [Compute 部署](https://github.com/adm-cube-infra/Compute/blob/main/Deploy.md)。无需登记计算节点即可部署 [AI](https://github.com/adm-cube-infra/AI/blob/main/Deploy.md)、[Overleaf](https://github.com/adm-cube-infra/Ayakaleaf/blob/cube-server-pro/Deploy.md)、[Usage](https://github.com/adm-cube-infra/Usage/blob/cube-main/Deploy.md)。反向代理生成器 `app-proxy` 使用首装时生成的 `id.template`，需要各实例先安装自己的本地接收端。若使用两个同类型实例，分别修改目录名、Compose 项目、主机端口和监听地址。每次先登记再部署，最后启用并等待回执。导出的接入配置与实例 ID 绑定，移除重建后需重新领取。
 
 ## 6. 更新
 
