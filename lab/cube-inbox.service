@@ -1,0 +1,15 @@
+[Unit]
+Description=Cube isolated test SMTP capture
+[Service]
+DynamicUser=yes
+RuntimeDirectory=cube-inbox
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-inbox.py
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+[Install]
+WantedBy=multi-user.target

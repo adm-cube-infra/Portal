@@ -6,6 +6,22 @@
 
 先确认独立维护账号可登录，核对本地用户、UID/GID，特别是 akadmin 预留的 21030 和 Cube 管理组。已有目录、定制 LDAP 授权、非空 SSSD 配置、已有 NSS 数据库或同名账号需要先人工核对。保留原生认证的启动令牌。让 Portal 域名解析到 M，并核对 web.crt 覆盖该域名。配置文件中的 `portal.recovery_user` 要对应管理机本地应急账号，`portal.admin_email` 和 SMTP 使用可收发信的地址，密码文件提供绝对路径。保留默认端口、目录、OIDC 标识和 LDAP DN。
 
+### 隔离测试环境可选的收件箱
+
+正式站点使用真实的 STARTTLS 邮件服务器并跳过本段。没有 SMTP 的隔离测试网可以使用仓库内的 `lab/`。下方命令执行到 `editor src/Portal/config.yaml` 时，将 `smtp` 段替换为以下内容。收件箱仅在管理机回环地址接收邮件，不向外投递，任何邮箱的验证码都无法用于证明真实邮箱所有权。
+
+```yaml
+smtp:
+  mode: sink
+  host: 127.0.0.1
+  port: 10259
+  sender: portal@example.test
+  user: ""
+  password_file: ""
+```
+
+### 安装与初始化
+
 ```bash
 set -euo pipefail
 umask 022
@@ -42,6 +58,20 @@ install -m600 reader.secret reader
 ```
 
 此步骤注册 Portal 客户端、角色和 POSIX 权限组，更新 akadmin 属性，设置 LDAP 绑定规则，创建目录与会话服务账号。初始化只执行一次。失败时核对 `/root/lab/*.log` 和原生后台，保留已有密钥。
+
+使用上述测试配置时，在 M 继续安装隔离收件箱。
+
+```bash
+cd /root/lab
+apt-get install -y python3-aiosmtpd
+install -m644 src/Portal/lab/inbox.py /usr/local/lib/cube-inbox.py
+install -m644 src/Portal/lab/cube-inbox.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now cube-inbox.service
+systemctl is-active cube-inbox.service
+```
+
+验收时在门户网页用 `lin@campus.test` 申请验证码，在 M 以 root 执行 `python3 /root/lab/src/Portal/lab/read-code.py lin@campus.test`，将一次性验证码填回原网页。收件箱仅在内存保留最近一次验证码，读取即删除。转正式环境时先改用实际 SMTP、重新生成并安装 `credentials/smtp`、重启 cube-policy，再执行 `systemctl disable --now cube-inbox`。
 
 ## 2. 在用节点与数据库
 
