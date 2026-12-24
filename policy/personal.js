@@ -111,7 +111,7 @@ async function loadProfile(subject, notice = "") {
         "账户与安全",
         (state.iam ? identityControls() : "") + "<p>Cube ID　" +
           esc(d.subject) +
-          '</p><a href="/if/user/settings">Cube ID 账号设置</a> · <a href="/flows/-/configure/225205f8-49cd-44a8-8016-804fd34b66fb/?next=%2Fif%2Fuser%2Fsettings">修改密码</a>' +
+          '</p><a href="/if/user/settings">Cube ID 账号设置</a> · <a href="/if/flow/default-password-change/?next=%2Fif%2Fuser%2Fsettings">修改密码</a>' +
           (state.manager ? ' · <a href="/admin/">管理授权</a>' : "") +
           detail(
             "最近的 Cube ID 登录",
