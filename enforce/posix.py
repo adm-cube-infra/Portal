@@ -118,6 +118,9 @@ import time
 
 run = time.time_ns()
 marker = Path("/var/lib/cube-roles/applied.json")
+previous = json.loads(marker.read_bytes()) if marker.exists() else {}
+history = engine.token_history(cfg_policy, (engine.identity(u) for u, _ in rows),
+                               previous, run // 1_000_000_000)
 tmp = marker.with_suffix(".tmp")
 tmp.write_text(
     json.dumps(
@@ -135,6 +138,7 @@ tmp.write_text(
                 if engine.needs_delivery(a,cfg_policy["revision"])
             ],
             web=web,
+            token_history=history,
             principals=principals,
             proofs=nodeproof.publish(cfg_policy, rows, engine.NODES, engine.GIDS, run),
         )

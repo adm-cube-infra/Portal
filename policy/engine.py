@@ -497,6 +497,40 @@ def evaluate(config, user):
     return result
 
 
+def token_history(config, users, previous, now):
+    """Track real revocations while a receiver is stopped for maintenance.
+
+    This separate calculation never grants access. The normal web projection
+    remains denied throughout maintenance. The durable history travels with
+    the next acknowledged projection, even if a grant has since been restored.
+    """
+    instances = [a for a in config.get("modules", [])
+                 if a["kind"] in ("ai", "overleaf") and a["phase"] != "removed"]
+    if not instances:
+        return {}
+    view = dict(config, modules=[
+        dict(a, phase="active") if a["phase"] == "maintenance" else a
+        for a in config["modules"]
+    ])
+    entitled = {a["id"]: [] for a in instances}
+    for user in users:
+        rights = evaluate(view, user)
+        for key, members in entitled.items():
+            if rights[key]["value"]:
+                members.append(user["uuid"])
+    result = {}
+    for key, members in entitled.items():
+        last = previous.get("token_history", {}).get(key)
+        if last is None:
+            old = [uid for uid, rules in previous.get("web", {}).items() if rules.get(key)]
+            last = dict(members=old, through={})
+        through = last["through"].copy()
+        for uid in set(last["members"]).difference(members):
+            through[uid] = max(now, through.get(uid, 0))
+        result[key] = dict(members=sorted(members), through=through)
+    return result
+
+
 def display_rights(result):
     """Show the same node scope as Usage without granting extra directory groups."""
     view = result.copy()

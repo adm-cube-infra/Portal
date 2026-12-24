@@ -653,3 +653,9 @@ web_trust:
 4. 每个业务实例把 access.json 内 receiver.logout、receiver.json 和 /etc/cube-edge/实例ID/config 中的 logout 更新为 `https://管理内网域名/edge-end`，保留其余配置和独立监听端口。重启对应 cube-edge-实例ID 并核对统一退出。
 
 5. 重新渲染时将 Portal 和 Compute 的 site.transport 设为 dns。复制本版 edge 和 management 目录，使用第 3 节的 install-addresses 命令启用 M 的检查。已有计算节点按 Compute 升级章节操作。切换前用 getent ahostsv4 确认管理及各计算节点的完整名称。
+
+### 维护与用户撤权
+
+更新 Portal 的 engine.py、cube-roles.py、cube-hub.py、cube-edge.py 及每个接收端的 replica.py，重启对应服务，并同步更新 Ayakaleaf Web 镜像。先更新各端程序和管理侧授权投影，等首个正常授权快照生效，再开始维护。旧版本已作废的令牌须重新生成。
+
+实例维护时临时拒绝用户请求，保留仍有授权用户的 AI Key 和 Git Token。禁用账号或撤销用户的实例使用权则令旧凭据失效。门户在本地授权记录中保存撤权时间，即使用户在维护中失去并重新获得授权，恢复后也不能继续使用旧凭据。不要将实例停用当作普通轮换操作。

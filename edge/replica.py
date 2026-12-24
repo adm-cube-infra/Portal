@@ -61,6 +61,12 @@ class Response(http.server.BaseHTTPRequestHandler):
 
 def revoked_tokens(previous, incoming, cutoffs, now):
     result = cutoffs.copy()
+    for uid, ts in incoming.get("through", {}).items():
+        if type(ts) is not int or ts < 0:
+            raise ValueError("invalid token cutoff")
+        result[uid] = max(result.get(uid, 0), ts)
+    if incoming.get("maintenance"):
+        return result
     for uid, rights in previous.get("web", {}).items():
         if rights.get("ai") and not incoming["web"].get(uid, {}).get("ai"):
             result[uid] = max(result.get(uid, 0), now)
@@ -145,11 +151,13 @@ class Local(Response):
             return self.answer(403)
         app, ext, uid = match.groups()
         grants = s["web"].get(uid, {})
-        if not grants.get(("external_" if ext else "") + app):
-            return self.answer(403, **{"X-Cube-Revision": str(s["revision"])})
         headers = {"X-Cube-Revision": str(s["revision"])}
-        if app == "ai":
+        if app in ("ai", "overleaf"):
             headers["X-Cube-Revoked-Through"] = str(cutoffs.get(uid, 0))
+            if s.get("maintenance"):
+                return self.answer(423, **headers)
+        if not grants.get(("external_" if ext else "") + app):
+            return self.answer(403, **headers)
         admin = grants.get(app + "_admin")
         if app == "ai" and admin and grants.get("ai_root"):
             headers["X-Cube-AI-Role"] = "root"
@@ -317,6 +325,11 @@ def instance_snapshot(app, grants, sessions, report=None):
         serial=time.time_ns(),
         sessions={sid: r for sid, r in sessions.items() if web.get(r[0], {}).get(kind)},
     )
+    if kind in ("ai","overleaf"):
+        policy = grants.get("token_history", {}).get(key)
+        if policy is not None:
+            payload["through"] = policy["through"]
+            payload["maintenance"] = app["phase"] == "maintenance"
     if kind == "usage":
         payload["sources"] = app.get("sources", [])
     if report and kind == "usage":

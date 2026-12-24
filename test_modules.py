@@ -362,6 +362,48 @@ class Instances(unittest.TestCase):
             self.assertTrue(e.needs_delivery(a, revision))
             self.assertEqual(e.needs_delivery(a, revision + 1), op == "enable")
 
+    def test_temporary_maintenance_and_actual_revocation(self):
+        spec = importlib.util.spec_from_file_location(
+            "edge", Path(__file__).parent / "edge/replica.py"
+        )
+        edge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(edge)
+        import runpy
+        relay = runpy.run_path(str(Path(__file__).parent / "push/hub.py"))
+        uid = self.person["uuid"]
+        for kind in ("ai", "overleaf"):
+            app = self.new(kind,kind)
+            key = app["id"]
+            self.cfg["users"][uid] = dict(rules={key: True})
+            self.change("enable", instance=app["instance"])
+            state = {"web":{uid:{key:True}}}
+            self.change("maintain", instance=app["instance"])
+            def project(t):
+                state["token_history"]=e.token_history(self.cfg,[self.person],state,t)
+                active=next(a for a in self.cfg["modules"] if a["id"]==key)
+                state.update(web={uid:{key:e.evaluate(self.cfg,self.person)[key]["value"]}},
+                             revision=t,run=t)
+                wire = json.loads(relay["web_payload"](dict(state, principals={"1":uid})))
+                self.assertNotIn("members",wire["token_history"][key])
+                return edge.instance_snapshot(active,wire,{})
+            paused=project(20)
+            self.assertTrue(paused["maintenance"])
+            self.assertFalse(paused["web"][uid][kind])
+            old={"web":{uid:{kind:True}}}
+            self.assertEqual(edge.revoked_tokens(old,paused,{},20),{})
+            self.change("enable",instance=app["instance"])
+            self.assertEqual(project(21)["through"],{})
+            self.change("maintain",instance=app["instance"])
+            self.cfg["users"][uid]["rules"][key]=False
+            project(23)
+            self.cfg["users"][uid]["rules"][key]=True
+            project(24)
+            self.change("enable",instance=app["instance"])
+            resumed=project(25)
+            self.assertEqual(edge.revoked_tokens(paused,resumed,{},25),{uid:23})
+            state["token_history"]=e.token_history(self.cfg,[],state,26)
+            self.assertEqual(state["token_history"][key]["through"][uid],26)
+
     def test_revocation_persists(self):
         spec = importlib.util.spec_from_file_location(
             "edge", Path(__file__).parent / "edge/replica.py"

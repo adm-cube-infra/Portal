@@ -177,13 +177,19 @@ async def replicated(version, run, instances):
     return False
 
 
-async def web_ready(version, receipt):
-    payload = json.dumps(
+def web_payload(receipt):
+    return json.dumps(
         dict(
             {k: receipt[k] for k in ("web", "principals", "revision", "run")},
             instances=receipt.get("instances", []),
+            token_history={site: {"through": record["through"]}
+                           for site, record in receipt.get("token_history", {}).items()},
         )
     ).encode()
+
+
+async def web_ready(version, receipt):
+    payload = web_payload(receipt)
     try:
         async with aio.timeout(5):
             reader, writer = await aio.open_unix_connection(
@@ -426,4 +432,5 @@ async def main():
     )
 
 
-aio.run(main())
+if __name__ == "__main__":
+    aio.run(main())
