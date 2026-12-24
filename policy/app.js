@@ -1134,8 +1134,8 @@ $("#directory-export").onclick = async (e) => {
   }
 };
 
-const nodeLabels={new:"待接入",cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",relocate:"核对主机指纹",rotate:"等待轮换凭据",update:"等待更新组件"};
-const nodeOps={cancel:"取消本次接入",publish:"开通外网 SSH",unpublish:"撤下外网 SSH",ticket:"重新签发令牌",enable:"确认启用",maintain:"进入维护",disable:"停用",detach:"解除接入",archive:"归档",retry:"重试",relocate:"变更地址",rotate:"轮换通信与采集凭据",update:"更新组件"};
+const nodeLabels={new:"待接入",cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",rotate:"等待轮换凭据",update:"等待更新组件"};
+const nodeOps={cancel:"取消本次接入",publish:"开通外网 SSH",unpublish:"撤下外网 SSH",ticket:"重新签发令牌",enable:"确认启用",maintain:"进入维护",disable:"停用",detach:"解除接入",archive:"归档",retry:"重试",rotate:"轮换通信与采集凭据",update:"更新组件"};
 let nodePoll,nodeBusy=false;
 async function nodes(data={op:"list"}) {
   if(nodeBusy)return;
@@ -1162,7 +1162,9 @@ async function nodes(data={op:"list"}) {
     }
     if(out.revision){submitted(out);monitor();}
     if(data.op!=="list")$("#node-error").textContent="";
-    const {items,events,occupant,joinOps}=out.items?out:await readNodes();
+    const {items,events,occupant,joinOps,nextDns}=out.items?out:await readNodes();
+    $("#node-dns-hint").hidden=!nextDns||!!occupant;
+    $("#node-next-dns").textContent=nextDns||"";
     const current=items.find(x=>x.id===occupant);
     $("#nodes-register button").disabled=blocked||!!occupant;
     $("#node-occupant").textContent=current?
@@ -1170,12 +1172,11 @@ async function nodes(data={op:"list"}) {
     for(const input of $("#nodes-register").querySelectorAll("input"))input.disabled=!!occupant;
     $("#node-cards").innerHTML=items.map(r=>{
       const ops=({new:["ticket"],cancelled:["ticket"],publish:["unpublish"],ticket:["ticket"],failed:/^(enable|disable|maintain|detaching|rotate|publish|unpublish) \//.test(r.detail)?["retry"]:["retry","ticket"],ready:["enable","disable"],active:["maintain","disable"],maintenance:["enable","disable","rotate","update"],disabled:["enable","detach"],detached:["archive","ticket"],archived:["ticket"]})[r.phase]||[];
-      if(r.phase==="maintenance"&&!r.wan)ops.push("relocate");
       if(r.canCancel)ops.push("cancel");
       if(r.phase==="active")ops.push(r.wan?"unpublish":"publish");
       if(r.wan&&(r.phase==="maintenance"||(r.phase==="failed"&&r.detail.startsWith("publish / "))))ops.push("unpublish");
       const hint = r.phase==="ticket"&&!r.valid?(r.detail||"令牌已过期，请重新签发"):({prepared:"在节点继续执行 python3 /root/cube-join.py",update:"在节点执行安装命令更新组件",installing:"如执行中断，在节点重新运行安装命令"})[r.phase]||"";
-      return '<section><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong><p>'+esc(r.ip)+(r.wan?" · "+esc(r.dns)+"-test.external.example.org":"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
+      return '<section><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong><p>'+esc(r.ip)+(r.internalDns?" · "+esc(r.internalDns):"")+(r.wan?" · "+esc(r.dns)+"-test.external.example.org":"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
         (r.hostFingerprint?'<p>SSH 主机指纹（ED25519） <code style="overflow-wrap:anywhere">'+esc(r.hostFingerprint)+'</code></p>':'')+
         ops.map(op=>'<button type="button" data-ip="'+esc(r.ip)+'" data-dns="'+esc(r.dns)+'" data-node="'+esc(r.id)+'" data-epoch="'+r.epoch+'" data-op="'+op+'" '+(blocked||(occupant&&r.id!==occupant&&joinOps.includes(op))?'disabled':'')+'>'+(op==='cancel'&&r.phase==='cancel_failed'?'重试撤销':(op==="ticket"&&r.phase==="new"?"签发令牌":nodeOps[op]))+'</button>').join("")+'</section>';
     }).join("")||"暂无计算节点";
@@ -1188,34 +1189,12 @@ async function nodes(data={op:"list"}) {
     if($("#nodes-dialog").open)nodePoll=setTimeout(()=>nodes(),3500);
   }
 }
-$("#move-plan").onclick=async()=>{
-  try{
-    const {revision,nodes,services,current}=await request("address-plan",{});
-    const ip=prompt("管理节点 IPv4",current.ip);if(!ip)return;
-    const domain=prompt("内网域名",current.domain);if(!domain)return;
-    const suffix=prompt("主机后缀，可留空",current.suffix);if(suffix===null)return;
-    const to={ip,domain,suffix};
-    if(!confirm("导出离线迁移计划 · 版本 "+revision+"\n"+current.ip+" → "+ip+"\n"+
-      ["id","portal",...nodes].map(n=>n+current.suffix+"."+current.domain+" → "+n+suffix+"."+domain).join("\n")+
-      "\n需核对的业务入口（保留原地址）\n"+services.join("\n")+"\n下载后按 Deploy.md 在各主机预检和执行。"))return;
-    const a=document.createElement("a");
-    a.href=URL.createObjectURL(new Blob([JSON.stringify({revision,nodes,services,from:current,to},null,2)],{type:"application/json"}));
-    a.download="controller-plan.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);
-  }catch(err){$("#node-error").textContent=err.message}
-};
 $("#nodes-open").onclick=()=>{$("#nodes-dialog").showModal();nodes()};
 $("#nodes-close").onclick=()=>$("#nodes-dialog").close();
 $("#nodes-dialog").onclose=()=>{clearTimeout(nodePoll);$("#join-token").value="";$("#join-code").hidden=true};
 $("#nodes-register").onsubmit=e=>{e.preventDefault();if(blocked||$("#nodes-register button").disabled)return;nodes({op:"register",...Object.fromEntries(new FormData(e.target))})};
 $("#node-cards").onclick=e=>{
   const {node:id,epoch,op}=e.target.dataset;
-  if(id&&op==="relocate"){
-    const ip=prompt("新内网 IPv4，须为同一台主机",e.target.dataset.ip);
-    if(!ip)return;
-    const dns=prompt("主机名前缀（自动附加当前后缀和内网域名）",e.target.dataset.dns);
-    if(dns&&confirm("将验证原 SSH 主机密钥并更新登记、访问来源与地址。确认 "+ip+" · "+dns+"？"))nodes({op,id,epoch:Number(epoch),ip,dns});
-    return;
-  }
   if(id&&confirm(nodeOps[op]+" · "+id+"？"+(op==="cancel"?"仅撤销 IAM 侧接入，目标机上的安装和文件会保留。":"")))nodes({op,id,epoch:Number(epoch)});
 };
 
@@ -1224,7 +1203,7 @@ $("#node-cards").onclick=e=>{
   const dialog = $("#module-dialog"), list=$("#module-list"), form=$("#module-add");
   const types={ai:"Cube AI",overleaf:"Overleaf",usage:"Cube Usage",oidc:"OIDC",bmc:"BMC"};
   const labels={ready:"待启用",active:"已启用",maintenance:"维护中",disabled:"已停用"};
-  const actions={relocate:"变更地址",rekey:"轮换接入密钥",scope:"管理范围",enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"移除",credentials:"接入配置"};
+  const actions={rekey:"轮换接入密钥",scope:"管理范围",enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"移除",credentials:"接入配置"};
   let catalog, writing=false, timer, pendingDevice, secretTimer;
   const radius=$("#radius-config"), key=$("#radius-secret");
   function conceal(){
@@ -1285,7 +1264,7 @@ $("#node-cards").onclick=e=>{
       form.querySelector("button").disabled=pending;
       list.innerHTML=catalog.items.map(item=>{
         const opts={ready:["enable","remove"],active:["maintain","disable"],maintenance:["enable","disable"],disabled:["enable","remove"]}[item.phase];
-        return '<section><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p><small>'+esc(item.instance)+'</small><div class="module-buttons">'+[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename",...(item.phase!=="active"?["relocate","rekey"]:[]),...(item.kind==="usage"&&["ready","active"].includes(item.phase)?["scope"]:[]),...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
+        return '<section><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p><small>'+esc(item.instance)+'</small><div class="module-buttons">'+[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename",...(item.phase!=="active"?["rekey"]:[]),...(item.kind==="usage"&&["ready","active"].includes(item.phase)?["scope"]:[]),...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
       }).join("") || '<p>尚未接入业务应用</p>';
       if(pending)timer=setTimeout(render,1600);
       else if(pendingDevice){
@@ -1348,16 +1327,6 @@ $("#node-cards").onclick=e=>{
       btn.closest("section").append(editor);
       editor.onreset=()=>editor.remove();
       editor.onsubmit=event=>{event.preventDefault();write({op,instance,...selection(editor)})};
-    }else if(op==="relocate"){
-      const fields=item.radiusIp?[["ip","BMC IPv4",item.radiusIp]]:[["origin","内网 HTTPS 地址",item.origin]];
-      if(item.publicOrigin)fields.push(["publicOrigin","外网 HTTPS 地址",item.publicOrigin]);
-      if(item.kind==="oidc")fields.push(["redirect","OIDC 回调",item.callback]);
-      if(item.receiver)fields.push(["receiver","接收地址（留空跟随内网地址）",item.receiver.startsWith(item.origin+"/")?"":item.receiver]);
-      const data={op,instance};
-      for(const [key,label,value] of fields){
-        const answer=prompt(label,value);if(answer===null)return;data[key]=answer.trim();
-      }
-      if(confirm("保留原实例、人员和授权。请先配置新地址的 DNS、TLS 与业务站点。确认变更 "+item.title+"？"))await write(data);
     }else if(op==="rekey"){
       const msg=item.radiusIp?"请将新共享密钥手工填入设备，验证后再启用。":item.receiver&&item.phase!=="ready"?"将分发到已登记的实例，重建对应 Web 容器并验证接收端。":"请在接入配置中重新取用新密钥。";
       if(confirm(item.title+" · 原密钥将失效。"+msg))await write({op,instance});

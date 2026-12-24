@@ -52,7 +52,7 @@ def adapter(d):
         finally:
             conn.close()
     if app in catalog.COMPUTE:
-        host = catalog.NODES[app]
+        host = catalog.compute_host(catalog.COMPUTE[app])
         return run(
             [
                 "ssh",

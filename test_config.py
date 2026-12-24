@@ -41,6 +41,22 @@ class ConfigTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode == 0, success, result.stderr)
 
+    def test_explicit_ip_transport(self):
+        self.data["site"]["transport"] = "ip"
+        self.data["web_trust"] = [
+            dict(site="ai"+"a"*20, host="web.campus.example.net", port=22),
+            dict(site="usage"+"b"*20, host="198.51.100.80", port=2200),
+        ]
+        self.render()
+        import runpy
+        engine = runpy.run_path(str(self.target / "policy/engine.py"))
+        self.assertEqual(engine["compute_host"]({"dns":"cpu","host":"198.51.100.8"}),"198.51.100.8")
+        mod = runpy.run_path(str(self.target / "policy/modules.py"))
+        self.assertEqual(mod["MANAGEMENT_HOST"], "198.51.100.9")
+        hosts = json.loads((self.target / "web-trust.json").read_text())
+        self.assertEqual(hosts["usage"+"b"*20],["198.51.100.80",2200])
+        self.assertEqual(hosts["ai"+"a"*20],["web.campus.example.net",22])
+
     def test_service_name(self):
         self.data["portal"]["ldap_reader"] = "CUBE_DIRECTORY_2"
         self.render()
@@ -116,6 +132,10 @@ class ConfigTest(unittest.TestCase):
         (root / "registered.json").write_text(json.dumps([seed, second]))
         engine = runpy.run_path(str(root / "engine.py"))
         self.assertEqual(engine["WATCH"], {"1": "c1", "2": "c2"})
+        self.assertEqual(engine["compute_hosts"](), [
+            "server1.campus.example.net", "server2.campus.example.net"
+        ])
+        self.assertEqual(engine["NODES"]["c1"], "198.51.100.1")
         for node in ("c1", "c2"):
             self.assertIn(node, engine["BINDINGS"])
             self.assertNotIn("records-" + node, engine["BINDINGS"])
@@ -124,6 +144,31 @@ class ConfigTest(unittest.TestCase):
         for bad in [dict(seed, host="198.51.100.4"), dict(seed, id="m")]:
             with self.assertRaises(ValueError):
                 engine["merge_catalog"]([seed], [bad])
+
+    def test_compute_bridge_uses_registered_hostname(self):
+        self.data["site"]["host_suffix"] = "-blue"
+        self.data["portal"]["ssh_port"] = 222
+        self.render()
+        root = self.target / "policy"
+        seed = dict(id="c1", host="198.51.100.1", watch="1", gid=32050,
+                    dns="server1", title="Compute 1", registered=True)
+        (root / "registered.json").write_text(json.dumps([seed]))
+        # Import the rendered catalog in isolation from other tests and intercept SSH.
+        subprocess.run([sys.executable, "-B", "-c", """
+import sys
+from unittest.mock import patch
+sys.path[:0] = ["policy", "bindings"]
+import bridge
+with patch.object(bridge, "run") as run:
+    bridge.adapter({"app": "c1"})
+    argv, payload = run.call_args.args
+    assert argv[-4:] == ["-p", "222", "root@server1-blue.campus.example.net", "cube-links"]
+    assert "StrictHostKeyChecking=yes" in argv
+    assert "UserKnownHostsFile=/etc/cube-links/known_hosts" in argv
+    assert bridge.catalog.compute_hosts() == ["server1-blue.campus.example.net"]
+    bridge.catalog.COMPUTE["c1"]["retired"] = True
+    assert bridge.catalog.compute_hosts() == []
+"""], cwd=self.target, check=True)
 
     def test_component(self):
         p = self.data["portal"]

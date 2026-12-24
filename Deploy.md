@@ -4,6 +4,8 @@
 
 首装时确认 `portal.ldap_reader` 与 SSO、Portal、Compute 三端一致，默认为 `CUBE_LDAP_READER`。自定义名称用 `CUBE_` 开头，后接大写英文字母或数字，允许用单个下划线分段，总长不超过 31。其余三个内置服务账号名称不可复用。旧环境的账号、策略和节点绑定不会随配置文件自动迁移。
 
+Portal 与 Compute 的 config.yaml 使用相同的 `site.transport`。新示例为 `dns`，计算节点和管理机用内网域名连接。选 `ip` 时，SSH、节点上报和业务退出使用已配置的管理 IP 或登记的节点 IP，旧配置缺省按 ip 处理。认证、门户、LDAPS 和业务站点仍使用证书覆盖的域名。独立 Web 的 SSH 目标由 web_trust 单独指定。切换后须重新渲染、安装并刷新主机密钥条目，详见 [Portal 网络维护](https://github.com/adm-cube-infra/Portal/blob/main/Deploy.md)。
+
 ## 1. 准备管理平台
 
 先确认独立维护账号可登录，核对本地用户、UID/GID，特别是 akadmin 预留的 21030 和 Cube 管理组。已有目录、定制 LDAP 授权、非空 SSSD 配置、已有 NSS 数据库或同名账号需要先人工核对。保留原生认证的启动令牌。让 Portal 域名解析到 M，并核对 web.crt 覆盖该域名。配置文件中的 `portal.recovery_user` 要对应管理机本地应急账号，`portal.admin_email` 和 SMTP 使用可收发信的地址，密码文件提供绝对路径。保留默认端口、目录、OIDC 标识和 LDAP DN。
@@ -44,7 +46,7 @@ from pathlib import Path
 import os,yaml
 f = Path("src/Portal/config.yaml")
 cfg = yaml.safe_load(f.read_text())
-cfg["site"].update(management_ip=os.environ["M"], internal_domain=os.environ["IN"],
+cfg["site"].update(management_ip=os.environ.get("MGMT",os.environ["M"]), internal_domain=os.environ["IN"],
                    external_domain=os.environ["OUT"], host_suffix=os.environ["SUFFIX"])
 cfg["portal"]["enrollment_network"] = os.environ["LAN"]
 f.write_text(yaml.safe_dump(cfg,allow_unicode=True))
@@ -117,17 +119,45 @@ bash edge/install
 
 ## 3. 配置网关与门户
 
-管理 IP 虚拟主机提供机器接口，Portal 域名只发布网页、OIDC 和接入路径。通过 `LAN` 限制节点上报，不能把管理 IP 的整个虚拟主机作为公网源站。内部 IP 证书需能通过 `curl https://管理IP/-/health/ready/` 验证。
+管理内网域名 management${SUFFIX}.${IN} 提供节点上报和业务退出接口，务必让 M、计算节点和业务机都能解析。仅内网使用此域名，管理 IP 虚拟主机供本机服务使用，Portal 域名只发布网页、OIDC 和接入路径。通过 `LAN` 限制节点上报，不能把管理 IP 的整个虚拟主机作为公网源站。内部 IP 证书需能通过 `curl https://管理IP/-/health/ready/` 验证。
 
 ```bash
 cd /root/lab
 source ./site
+export MGMT=management${SUFFIX}.${IN}
+getent ahostsv4 "$MGMT"
+openssl verify -CAfile ca.crt -verify_hostname "$MGMT" tls.crt
 cat >internal.template <<'NGINX'
+server {
+ listen @M@:443 ssl;
+ server_name @MGMT@;
+ if ($host != @MGMT@) { return 421; }
+ ssl_certificate /root/lab/tls.crt;
+ ssl_certificate_key /root/lab/tls.key;
+ access_log off;
+ allow @M@;
+ allow @LAN@;
+ # 独立 Web 主机不在接入网段时，逐个放行其真实源地址。
+ deny all;
+ location = /cube-node/ {
+    allow @LAN@; deny all;
+    client_max_body_size 1m;
+    proxy_pass http://unix:/run/cube-policy/admin.sock;
+ }
+ location = /edge-end {
+    if ($request_method != POST) { return 405; }
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_pass http://unix:/var/lib/cube-check/slo.sock:/slo/logout;
+ }
+ location / { return 404; }
+}
 server {
  listen @M@:443 ssl default_server;
  server_name @M@;
  allow @LDAP@;
  allow @M@; deny all;
+ # IP 模式下独立 Web 需在 logout.nginx 的 /edge-end 内精确放行其来源和 M，其他来源 deny all。
  include /root/lab/edge/logout.nginx;
  location = /cube-node/ {
     allow @LAN@; deny all;
@@ -203,7 +233,7 @@ server {
 NGINX
 ldapnet=$(docker network inspect ldap_default --format '{{(index .IPAM.Config 0).Subnet}}')
 test -n "$ldapnet"
-sed "s|@LDAP@|$ldapnet|g;s/@M@/$M/g;s|@LAN@|$LAN|g;s/@ID@/$ID/g;s/@PORTAL@/$PORTAL/g" internal.template >guard/internal.conf
+sed "s|@LDAP@|$ldapnet|g;s/@M@/$M/g;s|@LAN@|$LAN|g;s/@MGMT@/$MGMT/g;s/@ID@/$ID/g;s/@PORTAL@/$PORTAL/g" internal.template >guard/internal.conf
 set -euo pipefail
 cd /root/lab
 install -m644 cube-portal/push/relay.py /usr/local/lib/cube-relay.py
@@ -316,6 +346,9 @@ sed -e '1d' -e "s/@ID@/$host/g;s/@M@/$M/g;s/ default_server//;s/:9000;/:$port;/"
     id.template >"/etc/nginx/conf.d/$app.conf"
 nginx -t && systemctl reload nginx
 SH
+endpoint=$MGMT
+if grep -q '^TRANSPORT = "ip"' cube-portal/policy/engine.py; then endpoint=$M; fi
+bash edge/install-addresses controller "$endpoint" "$M" "$ID"
 ```
 
 ## 4. 在 M 启用管理节点身份
@@ -570,15 +603,15 @@ journalctl -u cube-cert.service -n 10 --no-pager
 
 默认 `web_trust: []` 适用于同机。独立 Web 主机可承载多个实例，无须登记为 Compute。先按对应组件文档部署服务及本地授权接收端，确保 Web 主机能解析和访问 ID 域名、M 的内部 HTTPS 以及实际需要的回调路径。反代只放行必要的来源和路径。业务数据库、域名与代理配置由各服务自行管理。
 
-1. 在 M 执行 `test -s /etc/cube-links/web || ssh-keygen -q -t ed25519 -N "" -f /etc/cube-links/web`。Web 主机控制台核对 SSH 主机公钥，在 M 的 /etc/cube-links/web-hosts 写入已核实的 known_hosts 条目，非默认端口使用 [IP]:端口。仅将 web.pub 和 /root/lab/ca.crt 公共部分安全复制到 Web 主机。
-2. 在异机部署最新版 edge 目录，使用原 receiver.json 和站点证书运行 install-receiver。以 root 在该机执行 `bash edge/install-web-trust "$SITE" "$CONTAINER" ca.crt web.pub "$ID"`。SITE 为门户分配的实例 ID，CONTAINER 为该实例唯一的业务容器名，ID 为认证域名（不带协议）。该机需有 Debian ca-certificates、Python 3、OpenSSH、Docker 和 systemd。安装器添加受限的 SSH 命令，保留原有维护通道。
+1. 在 M 执行 `test -s /etc/cube-links/web || ssh-keygen -q -t ed25519 -N "" -f /etc/cube-links/web`。Web 主机控制台核对 SSH 主机公钥，在 M 的 /etc/cube-links/web-hosts 写入已核实的 known_hosts 条目，条目使用与 host 完全一致的域名或 IP，非默认端口使用 [host]:端口。仅将 web.pub 和 /root/lab/ca.crt 公共部分安全复制到 Web 主机。
+2. 在异机部署最新版 edge 目录，使用原 receiver.json 和站点证书运行 install-receiver。以 root 在该机执行 `bash edge/install-web-trust "$SITE" "$CONTAINER" ca.crt web.pub "$ID"`。SITE 为门户分配的实例 ID，CONTAINER 为该实例唯一的业务容器名，ID 为认证域名（不带协议）。该机需有 Debian ca-certificates、Python 3、python3-yaml、OpenSSH、Docker 和 systemd。安装器添加受限的 SSH 命令，保留原有维护通道。
 3. 将业务容器的 /cube.crt 只读绑定源改为 `/etc/cube-edge/${SITE}/trust.pem`，按组件文档重新创建该容器。每个实例独立挂载。证书包包含启用的 Debian Mozilla 公共根及 Cube 内部根，不会修改全机信任。若另有组织私有 CA，先评估并扩展证书包来源。
 4. 在 M 的 Portal config.yaml 填写如下映射，重新渲染，将生成的 web-trust.json 以 0600 安装到 /etc/cube-policy/web-trust.json。配置应与已启用的 Web 实例一一对应。移回本机后删除对应行并重新安装映射。
 
 ```yaml
 web_trust:
   - site: ai0123456789abcdef0123
-    host: 192.0.2.20
+    host: ai.internal.example.org
     port: 22
 ```
 
@@ -600,20 +633,23 @@ web_trust:
 
 参考路径下的当前值以 /root/lab/guard、reader.secret、reader、portal.secret、/etc/cube-links 和各站点运行目录为准。不要用旧引导配置回灌。旧版升级需先协调目录中服务账号和令牌名称、LDAP 授权表达式、所有节点的 SSSD 绑定 DN 和查询过滤器。不要重跑目录初始化覆盖现网。同步更新 SSO 的 slo/server.py、Portal 的 policy、enforce、edge、bindings 以及证书单元。各 Web 接收端按自身部署文档重新运行 install-receiver，异机重装 install-web-trust。部署后执行 systemctl daemon-reload，重启 cube-policy、cube-delivery、cube-slo，并检查 cube-roles。重打计算节点接入包，更新在用节点上的受限命令和会话采样器。参考目录以外的密钥副本由运维单独更新。
 
-### 变更网络地址
+### 固定域名下更换 IP
 
-- **应用或 BMC**。在应用管理进入维护。先准备新入口及反代，点“变更地址”，核对同源回调和策略接收地址，再启用。实例 UUID 和历史授权保留。外网入口和内网入口需保持原有数量。BMC 填实际来源 IPv4。
-- **计算节点**。撤下外网发布，进入维护。在节点完成网络设置后填写新 IP 和主机名前缀，核对登记时的 ED25519 主机指纹。系统校验同一主机并更新 M 上的来源限制、受管 hosts 行和节点清单。自行维护的 DNS、hosts、接入网段和业务反代另行核对。重装或替换主机用新登记。
-- **管理节点**。参考内网部署可在“计算节点接入 → 管理节点迁移计划”下载 JSON。计划保留独立业务入口。备份并安排维护窗口，停止其他变更，预先在网卡保留新旧地址，准备域名、客户端解析和覆盖新入口的 web.crt 与 web.key。跨网段、异机防火墙、硬件 BMC 和 Cloudflare 规则另行处理。本操作会重建服务容器，重新签发内部 TLS 并更新门户的严格回调。不要在更换身份目录时使用。
+生产环境保持 management、id、portal、各站点和 serverN 的内网名称不变。所有 DNS 记录各自只返回一个 IPv4。域名和业务实例不换，保留原认证签发者、登录回调和 SSH 主机密钥。第 3 节已安装管理机的地址检查服务，计算节点随接入包安装。运行配置为 /etc/cube-addresses.yaml，默认只有 management 字段，值为完整管理域名。管理机从登记清单读取每台计算节点的名称。
 
-将本仓库 management/move.py 及同一份 controller-plan.json 安全复制到各主机 /root/lab。所有主机先预检，核对变更文件，再依次执行 M、独立业务主机和计算节点。同机业务已包含在 controller 中。业务站点使用本版接收程序和 Usage 镜像。先保留完整备份，逐台记录打印的 address- 备份目录。
+1. 预留维护窗口，确认没有正在进行的接入或轮换，保留本地应急入口。切换前降低 DNS TTL。已有 IP 直连或旧版自动写入的 hosts 会遮蔽解析，请检查 /etc/hosts 中的旧记录及 Cube enrollment 标记。开发环境可逐台编辑 hosts 来模拟 DNS。
+2. 同机换地址时修改网卡 IP，并同步更新指向该机器的所有内网 A 记录。更新管理机时包括管理名、ID、门户和同机业务名。更新计算节点时按接入页展示的 serverN 全名操作，地址须在原接入网段内。确认各端解析到新地址。服务不修改网卡、DNS 或 hosts。
+3. cube-addresses.timer 在开机后启动，每次结束约一分钟后重查。可用 `systemctl start cube-addresses.service` 立即触发。解析尚未更新时，旧配置继续保留，连接可能暂时中断。M 换地址时先让 M 加载新地址，再核对节点。计算节点换地址时，M 先用登记主机公钥验证，再更新来源限制和清单。地址不变时不会重启业务。
+4. 管理机自动更新参考布局中的监听、LDAP、内网 TLS、接入包和本机业务容器映射。会重新加载 Nginx、重建受影响的服务容器。管理机备份在 /var/lib/cube-addresses 下，计算节点在 /var/backups/cube-addresses 下，含敏感文件，仅限 root。查看 `journalctl -u cube-addresses -n 40`，核对 `nginx -t`、证书 SAN、LDAP、SSH、统一退出及采集时间。异常时恢复旧地址和解析，检查日志后再触发。
+5. 异机 Web 使用独立稳定域名。首次在业务主机执行 `bash edge/install-addresses web "$MGMT" "$M" "$ID" "$WEB_HOST" "$WEB_IP"`，后两个参数为该机完整内网域名与本机原 IPv4。业务机运行配置多一个 web 字段。M 的 web_trust.host 和 SSH 主机公钥条目都使用其域名。远端按实际地址维护管理端允许的来源及独立防火墙。独立 Web 和计算节点各自使用专用机器。
 
-```bash
-cd /root/lab
-role=controller  # 独立业务机填 web，计算节点填 compute
-python3 -I move.py "$role" controller-plan.json
-# 人工复核后执行
-python3 -I move.py "$role" controller-plan.json --apply
-```
+本流程面向同一网段、同一主机和参考目录结构。IP 模式需手工修改受影响机器的 /etc/cube-addresses.yaml。重装或替换节点须新登记。认证域名、业务域名、外部防火墙和路由器、BMC 固件中的 RADIUS 目标、第三方代理及自定义容器不会随 DNS 自动重配。
 
-完成后核对 Nginx、LDAPS、SSH、策略回执、每个业务的新浏览器登录、历史用量、采集和统一退出。更新各源配置 YAML 和后续部署使用的渲染目录。多机迁移不会自动跨机回滚。失败时保留原地址，核对本机恢复情况及备份，先修复已切换主机，全部核验后再移除原解析。
+### 已安装的 IP 通道改用域名
+
+1. 先在所有机器配置管理内网域名和计算节点域名。核对解析结果及现有 SSH 主机指纹。更新 SSO 的 bootstrap/pki.py，从门户轮换内部服务 TLS，使 SAN 包含管理内网域名。按第 3 节增加独立内网虚拟主机。保留原 IP 上报入口对旧节点的访问，直至所有节点升级，确认无 IP 模式节点后可收紧至本机。
+2. 确认没有接入、轮换及失败待处理的节点。按升级章节更新 M 的程序和接入包，执行 `python3 -I /usr/local/lib/cube-policy/provision.py --refresh-host-keys`，从登记公钥刷新受限 SSH 通道。异机 Web 同步替换 web_trust 和 web-hosts 的目标名称。
+3. 逐节点更新受限命令、cube-agent.py、connections.py 和 cube-forward.service。将 /etc/cube-push/hosts 和已安装采集器的 /etc/adm-accounting/hosts 内的目标改为管理内网域名，保留原公钥，非默认端口使用 [域名]:端口。执行 systemctl daemon-reload 并重启对应单元，逐台核对会话上报、策略和采集。
+4. 每个业务实例把 access.json 内 receiver.logout、receiver.json 和 /etc/cube-edge/实例ID/config 中的 logout 更新为 `https://管理内网域名/edge-end`，保留其余配置和独立监听端口。重启对应 cube-edge-实例ID 并核对统一退出。
+
+5. 重新渲染时将 Portal 和 Compute 的 site.transport 设为 dns。复制本版 edge 和 management 目录，使用第 3 节的 install-addresses 命令启用 M 的检查。已有计算节点按 Compute 升级章节操作。切换前用 getent ahostsv4 确认管理及各计算节点的完整名称。

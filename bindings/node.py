@@ -585,6 +585,85 @@ def run(d):
     return dict(ok=True, login=result)
 
 
+def node_keys(d, atomic):
+    import shutil
+
+    cache = Path("/root/lab/pre-cache")
+    tmp = root / "keys"
+    staging = root / "keys.staging"
+    node = Path("/etc/cube-node").read_text().strip()
+    if d["node"] != node:
+        raise ValueError("node mismatch")
+    op = d["op"]
+    paths = {"watch": Path("/etc/cube-push/key"), "client": Path("/etc/cube-telemetry")}
+    usage = Path("/etc/adm-accounting")
+    extra = {"stream": usage / "stream", "collector": usage / "secrets/collector"}
+    if op in ("node-check", "node-stage"):
+        if tmp.exists():
+            raise RuntimeError("unfinished key change")
+        if d["collect"] != any(path.exists() for path in extra.values()):
+            raise ValueError("collector mismatch")
+        if d["collect"] and not all(path.is_file() for path in extra.values()):
+            raise ValueError("incomplete collector")
+        if op == "node-check":
+            return True
+    if d["collect"]:
+        paths.update(extra)
+    tx = d["tx"]
+    if not re.fullmatch("[0-9a-f]{32}", tx):
+        raise ValueError("transaction")
+    if op == "node-stage":
+        # Never expose a partially built backup as a usable transaction.
+        if staging.exists():
+            shutil.rmtree(staging)
+        staging.mkdir(mode=0o700)
+        try:
+            result = {}
+            for name, path in paths.items():
+                atomic(staging / (name + ".old"), path.read_text())
+                if name in ("client", "collector"):
+                    if not re.fullmatch("[a-f0-9]{64}", d[name]):
+                        raise ValueError()
+                    atomic(staging / name, d[name])
+                else:
+                    subprocess.run(
+                        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", staging / name],
+                        check=True,
+                    )
+                    result[name] = " ".join((staging / (name + ".pub")).read_text().split()[:2])
+            atomic(staging / "tx", tx + ":" + str(d["collect"]))
+            staging.rename(tmp)
+            return result
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+    if not tmp.exists() and op in ("node-revert", "node-finish"):
+        return True
+    if (tmp / "tx").read_text() != tx + ":" + str(d["collect"]):
+        raise ValueError("transaction mismatch")
+    if op == "node-finish":
+        tmp.rename(staging)
+        shutil.rmtree(staging)
+        return True
+    if op == "node-revert" and not (tmp / "switching").exists():
+        return True
+    atomic(tmp / "switching", tx)
+    for name, path in paths.items():
+        value = (tmp / (name + (".old" if op == "node-revert" else ""))).read_text()
+        atomic(path, value)
+        if name != "collector":
+            atomic(cache / name, value)
+        if name in ("watch", "stream"):
+            atomic(cache / (name + ".pub"), subprocess.check_output(
+                ["ssh-keygen", "-y", "-f", path], text=True
+            ))
+    units = ["cube-agent"]
+    if d["collect"]:
+        units += ["cube-forward", "accounting-collector"]
+    subprocess.run(["systemctl", "restart", *units], check=True, capture_output=True, timeout=45)
+    return True
+
+
 def service_key(d):
     """Restricted rotation channel. No arbitrary paths or commands."""
     import tempfile
@@ -597,46 +676,8 @@ def service_key(d):
         Path(f.name).replace(path)
 
     op = d["op"]
-    if op in ("node-stage","node-switch","node-revert","node-finish"):
-        import shutil
-        cache=Path("/root/lab/pre-cache")
-        tmp=root/"keys"
-        if d["node"]!=Path("/etc/cube-node").read_text().strip():
-            raise ValueError()
-        if op=="node-finish":
-            if tmp.exists():
-                shutil.rmtree(tmp)
-            return True
-        paths={"watch":Path("/etc/cube-push/key"),"client":Path("/etc/cube-telemetry")}
-        if d["collect"]:
-            paths.update(stream=Path("/etc/adm-accounting/stream"),collector=Path("/etc/adm-accounting/secrets/collector"))
-        if op=="node-stage":
-            if tmp.exists():
-                raise RuntimeError("unfinished key change")
-            tmp.mkdir()
-            result={}
-            for name,path in paths.items():
-                atomic(tmp/(name+".old"),path.read_text())
-                if name in ("client","collector"):
-                    if not re.fullmatch("[a-f0-9]{64}",d[name]):
-                        raise ValueError()
-                    atomic(tmp/name,d[name])
-                else:
-                    subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",tmp/name],check=True)
-                    result[name]=" ".join((tmp/(name+".pub")).read_text().split()[:2])
-            return result
-        for name,path in paths.items():
-            value=(tmp/(name+(".old" if op=="node-revert" else ""))).read_text()
-            atomic(path,value)
-            if name!="collector":
-                atomic(cache/name,value)
-            if name in ("watch","stream"):
-                atomic(cache/(name+".pub"),subprocess.check_output(["ssh-keygen","-y","-f",path],text=True))
-        units=["cube-agent"]
-        if d["collect"]:
-            units+=["cube-forward","accounting-collector"]
-        subprocess.run(["systemctl","restart",*units],check=True,capture_output=True,timeout=45)
-        return True
+    if op in ("node-check", "node-stage", "node-switch", "node-revert", "node-finish"):
+        return node_keys(d, atomic)
     if op == "probe":
         return True
     if op in {"stage", "commit"}:

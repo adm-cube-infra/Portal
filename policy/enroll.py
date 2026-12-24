@@ -1,6 +1,6 @@
 """Portal registration, one-use node enrollment and durable transitions."""
 
-import secrets, hashlib, re, ipaddress, json, time, hmac, base64
+import secrets, hashlib, re, ipaddress, json, time, hmac, base64, socket
 from pathlib import Path
 import storage, engine
 from psycopg.types.json import Jsonb
@@ -60,11 +60,11 @@ JOIN_PHASES = {
     "verifying",
     "ready",
     "enable",
-    "rotate", "relocate",
+    "rotate",
     "update",
     "publish",
 }
-JOIN_OPS = {"register", "ticket", "retry", "enable", "rotate", "relocate", "update", "publish"}
+JOIN_OPS = {"register", "ticket", "retry", "enable", "rotate", "update", "publish"}
 
 
 def occupying(items):
@@ -93,6 +93,31 @@ def finish_cancel(db, node, actor, origin):
     change(db, node, origin, actor, "已取消本次接入")
 
 
+def next_number(rows):
+    used = set(engine.BY_ID) | {row["id"] for row in rows}
+    names = {app.get("dns") for app in engine.APPS}
+    gids = set(engine.GIDS.values())
+    return next((
+        n for n in range(1, 600)
+        if "c" + str(n) not in used and "server" + str(n) not in names
+        and not gids.intersection(32000 + n * 50 + j for j in (0, 10, 20, 30, 40))
+    ), None)
+
+
+def check_dns(app):
+    if engine.TRANSPORT != "dns":
+        return
+    name = engine.compute_dns(app)
+    try:
+        ips = {entry[4][0] for entry in socket.getaddrinfo(
+            name, None, socket.AF_INET, socket.SOCK_STREAM
+        )}
+    except socket.gaierror:
+        ips = set()
+    if ips != {app["host"]}:
+        raise ValueError(f"请先在管理节点配置 DNS 或 hosts，使 {name} 的 IPv4 地址仅为 {app['host']}。")
+
+
 def admin(data, actor, config):
     op = data.get("op", "list")
     with storage.connect(named=True) as db:
@@ -102,7 +127,9 @@ def admin(data, actor, config):
                     """SELECT id,host(ip) ip,phase,join_origin,wan,public_keys->>'host' host_key,app->>'dns' dns,app->>'title' title,detail,operator,revision,epoch,to_char(updated,'YYYY-MM-DD HH24:MI:SS') updated,expiry>now() valid FROM enrolled ORDER BY length(id), id"""
                 )
             )
+            number = next_number(items) if engine.TRANSPORT == "dns" else None
             for item in items:
+                item["internalDns"] = engine.compute_dns(item) if engine.TRANSPORT == "dns" else None
                 key = item.pop("host_key")
                 if key:
                     blob = base64.b64decode(key.split()[1], validate=True)
@@ -118,6 +145,7 @@ def admin(data, actor, config):
             )
             return dict(
                 items=items,
+                nextDns=engine.compute_dns(dict(dns="server" + str(number))) if number else None,
                 events=events,
                 occupant=occupying(items),
                 joinOps=sorted(JOIN_OPS),
@@ -141,21 +169,7 @@ def admin(data, actor, config):
                 "SELECT 1 FROM enrolled WHERE ip=%s OR app->>'title'=%s", (ip, title)
             ).fetchone():
                 raise ValueError("节点已登记。")
-            n = next(
-                (
-                    i
-                    for i in range(1, 600)
-                    if "c" + str(i) not in engine.BY_ID
-                    and all(a.get("dns") != "server" + str(i) for a in engine.APPS)
-                    and not set(engine.GIDS.values()).intersection(
-                        32000 + i * 50 + j for j in (0, 10, 20, 30, 40)
-                    )
-                    and not db.execute(
-                        "SELECT 1 FROM enrolled WHERE id=%s", ("c" + str(i),)
-                    ).fetchone()
-                ),
-                None,
-            )
+            n = next_number(db.execute("SELECT id FROM enrolled"))
             if n is None:
                 raise ValueError("没有可用的节点编号或组号。")
             node = "c" + str(n)
@@ -171,6 +185,7 @@ def admin(data, actor, config):
                 externalMode="separate",
                 registered=True,
             )
+            check_dns(app)
             db.execute(
                 "INSERT INTO enrolled(id,ip,app,phase,operator) VALUES (%s,%s,%s,'new',%s)",
                 (node, ip, Jsonb(app), actor),
@@ -199,7 +214,6 @@ def admin(data, actor, config):
                 "detach": {"disabled"},
                 "archive": {"detached"},
                 "rotate": {"maintenance"},
-                "relocate": {"maintenance"} if not row["wan"] else set(),
                 "publish": {"active"} if not row["wan"] else set(),
                 "unpublish": {"active", "maintenance", "disabled"}
                 if row["wan"]
@@ -226,21 +240,6 @@ def admin(data, actor, config):
                 allowed["unpublish"].add(row["phase"])
             if row["phase"] not in allowed.get(op, set()):
                 raise PermissionError()
-        if op == "relocate":
-            ip = ipaddress.IPv4Address(data["ip"])
-            network = ipaddress.ip_network("192.0.2.0/24")
-            dns = data["dns"]
-            if (ip not in network or ip in (network.network_address,network.broadcast_address)
-                or str(ip)==engine.NODES["m"]
-                or not re.fullmatch("[a-z][a-z0-9-]{0,38}[a-z0-9]|[a-z]",dns)
-                or dns in {"portal","id","management"}
-                or any(a["id"]!=node and a.get("dns",a["id"])==dns for a in engine.APPS)
-                or db.execute("SELECT 1 FROM enrolled WHERE id<>%s AND (ip=%s OR app->>'dns'=%s)",(node,str(ip),dns)).fetchone()):
-                raise ValueError("内网 IP 或主机名无效或已使用")
-            if row["app"]["host"]==str(ip) and dns==row["app"]["dns"]:
-                raise ValueError("地址没有变化")
-            change(db,node,op,actor,json.dumps(dict(host=str(ip),dns=dns)))
-            return {}
         if op == "cancel":
             if row["phase"] != "ticket":
                 check_slot(db, node)
@@ -258,6 +257,8 @@ def admin(data, actor, config):
                 )
             return {}
         if op in ("register", "ticket"):
+            if op == "ticket":
+                check_dns(row["app"])
             token = secrets.token_urlsafe(32)
             db.execute(
                 """UPDATE enrolled SET join_origin=COALESCE(join_origin,

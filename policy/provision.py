@@ -4,7 +4,7 @@ import json, sys, os, re, pwd, time, subprocess, ipaddress
 from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib/cube-policy")
-import storage, enroll
+import storage, enroll, engine
 
 lab = Path("/root/lab")
 cluster = lab / "cluster"
@@ -93,21 +93,47 @@ def publish(db, collect):
     run("systemctl", "restart", "cube-push")
 
 
-def pin_host(ip, key=None):
-    ip = str(ipaddress.IPv4Address(ip))
-    address = ip if SSH_PORT == 22 else f"[{ip}]:{SSH_PORT}"
-    file = Path("/etc/cube-links/known_hosts")
-    lines = file.read_text().splitlines() if file.exists() else []
-    lines = [s for s in lines if not s.startswith(address + " ")]
-    if key:
-        if not re.fullmatch("ssh-ed25519 [A-Za-z0-9+/]{68}", key):
-            raise ValueError("host key")
-        lines.append(address + " " + key)
-    atomic(file, "".join(s + "\n" for s in lines))
-
-
 SSH_PORT = 22
-INTERNAL_SUFFIX = "-test.internal.example.org"
+KNOWN_HOSTS = Path("/etc/cube-links/known_hosts")
+
+
+def pin_hosts(entries):
+    def address(value):
+        return value if SSH_PORT == 22 else f"[{value}]:{SSH_PORT}"
+
+    names, replacements = set(), []
+    for app, key in entries:
+        check(app)
+        host = address(engine.compute_host(app))
+        if host in names:
+            raise ValueError("duplicate node hostname")
+        names.update((host, address(app["host"]), address(engine.compute_dns(app))))
+        if key is not None:
+            if not re.fullmatch("ssh-ed25519 [A-Za-z0-9+/]{68}", key):
+                raise ValueError("host key")
+            replacements.append(host + " " + key)
+    if not names:
+        return
+    lines = KNOWN_HOSTS.read_text().splitlines() if KNOWN_HOSTS.exists() else []
+    keep = [s for s in lines if s.partition(" ")[0] not in names]
+    atomic(KNOWN_HOSTS, "".join(s + "\n" for s in keep + replacements))
+
+
+def refresh_host_keys(db):
+    # Serialize the upgrade with enrollment. Never rediscover host keys over SSH.
+    db.execute("SELECT pg_advisory_xact_lock(71932,11)")
+    entries = []
+    for row in db.execute("SELECT app,phase,public_keys FROM enrolled ORDER BY id FOR UPDATE"):
+        if row["phase"] in ("active", "disabled", "maintenance", "ready"):
+            key = row["public_keys"]["host"]
+            if not key:
+                raise ValueError("missing enrolled host key")
+        elif row["phase"] in ("detached", "archived", "cancelled"):
+            key = None
+        else:
+            raise ValueError("finish pending node operations before upgrading")
+        entries.append((row["app"], key))
+    pin_hosts(entries)
 
 
 def authorize(r):
@@ -115,7 +141,8 @@ def authorize(r):
     n = check(app)
     node = app["id"]
     ip = app["host"]
-    pin_host(ip, r["public_keys"]["host"])
+    enroll.check_dns(app)
+    pin_hosts([(app, r["public_keys"]["host"])])
     live = lab / node / "live"
     secret = lab / node / "secrets" / "collector"
     if r["collector"]:
@@ -178,10 +205,6 @@ def authorize(r):
                 run("systemctl", "daemon-reload")
             if not os.path.samefile(live, dest):
                 run("mount", str(dest))
-    host = app["dns"] + "-test.internal.example.org"
-    if host not in Path("/etc/hosts").read_text().split():
-        with open("/etc/hosts", "a") as f:
-            f.write(f"{ip} {host} # Cube enrollment {node}\n")
 
 
 def process(db, r):
@@ -264,7 +287,7 @@ def process(db, r):
         usage(phase != "disable")
         change(dict(enable="active", maintain="maintenance", disable="disabled")[phase])
     elif phase == "cancelling":
-        pin_host(r["app"]["host"])
+        pin_hosts([(r["app"], None)])
         # Only touch the identities created by this enrollment on the controller.
         for home in ([Path("/home/usage" + n)] if collect else []) + [Path("/var/lib/cube-watch" + n)]:
             try:
@@ -291,22 +314,9 @@ def process(db, r):
             and any(a["id"] == node for a in json.loads(current.read_text()))
         ):
             publish(db, collect)
-        if r["join_origin"] == "cancelled":
-            hosts = Path("/etc/hosts")
-            marker = f"{r['app']['host']} {r['app']['dns']}-test.internal.example.org # Cube enrollment {node}"
-            text = hosts.read_text()
-            if marker in text.splitlines():
-                atomic(
-                    hosts,
-                    "".join(
-                        line
-                        for line in text.splitlines(keepends=True)
-                        if line.rstrip() != marker
-                    ),
-                )
         enroll.finish_cancel(db, node, actor, r["join_origin"])
     elif phase == "detaching":
-        pin_host(r["app"]["host"])
+        pin_hosts([(r["app"], None)])
         usage(False)
         for path in ([Path("/home/usage" + n)] if collect else []) + [Path("/var/lib/cube-watch" + n)]:
             (path / ".ssh/authorized_keys").unlink(missing_ok=True)
@@ -317,24 +327,24 @@ def process(db, r):
             mysql(f"ALTER USER 'adm_collector_{node}'@'%' ACCOUNT LOCK")
         publish(db, collect)
         change("detached", "已关闭转发与采集凭据，保留历史")
-    elif phase in ("rotate","relocate"):
+    elif phase == "rotate":
         import node_change
-        try:
-            handler=node_change.rotate if phase=="rotate" else node_change.relocate
-            msg=handler(sys.modules[__name__],db,r)
-        except Exception as exc:
-            if phase=="relocate":
-                change("maintenance","地址变更失败，检查目标主机指纹和地址 · "+type(exc).__name__)
-                return
-            raise
-        change("maintenance",msg)
+
+        msg = node_change.rotate(sys.modules[__name__], db, r)
+        if msg is not None:
+            change("maintenance", msg)
 
 
 def main():
     with storage.connect(named=True) as db:
+        if sys.argv[1:] == ["--refresh-host-keys"]:
+            refresh_host_keys(db)
+            return
+        if sys.argv[1:]:
+            raise SystemExit("usage: provision.py [--refresh-host-keys]")
         r = db.execute(
             """SELECT *, updated < now() - interval '30 minutes' expired FROM enrolled
-            WHERE phase IN ('cancelling','claimed','verifying','publish','unpublish','enable','disable','maintain','detaching','rotate','relocate')
+            WHERE phase IN ('cancelling','claimed','verifying','publish','unpublish','enable','disable','maintain','detaching','rotate')
             OR (phase IN ('prepared','update','installing') AND updated < now() - interval '30 minutes')
             ORDER BY (phase='verifying'),updated,id FOR UPDATE SKIP LOCKED LIMIT 1"""
         ).fetchone()
@@ -346,6 +356,9 @@ def main():
             print("Enrollment", r["id"], r["phase"], type(exc).__name__, flush=True)
             if isinstance(exc, subprocess.CalledProcessError):
                 print("Failed", exc.cmd[0], exc.returncode, flush=True)
+            if r["phase"] == "rotate" and r["detail"].startswith("finish:"):
+                # Keep the committed cleanup marker for the next timer tick.
+                return
             enroll.change(
                 db,
                 r["id"],

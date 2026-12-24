@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Cube DNS changes
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

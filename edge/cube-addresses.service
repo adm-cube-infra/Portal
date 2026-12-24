@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Cube addresses from local resolution
+After=network-online.target docker.service postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-addresses/refresh.py
+TimeoutStartSec=12min

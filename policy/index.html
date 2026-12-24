@@ -115,8 +115,9 @@
   </dialog>
   <dialog id="bindings"></dialog>
   <dialog id="nodes-dialog">
-    <div class="bar"><h2>计算节点接入</h2><button id="move-plan" type="button">管理节点迁移计划</button><button type="button" id="nodes-close">关闭</button></div>
-    <form id="nodes-register">
+    <div class="bar"><h2>计算节点接入</h2><button type="button" id="nodes-close">关闭</button></div>
+    <p id="node-dns-hint" hidden>登记前，请在内网 DNS 或管理节点的 hosts 中配置 <code id="node-next-dns"></code>，使其只解析到下方填写的内网 IPv4。</p>
+    <form id="nodes-register" aria-describedby="node-dns-hint">
       <label>节点名称<input name="title" required maxlength="32" placeholder="计算节点 3"></label>
       <label>内网 IPv4<input name="ip" required placeholder="192.0.2.126"></label>
       <button disabled>登记节点</button>

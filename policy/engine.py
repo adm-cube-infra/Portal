@@ -39,6 +39,25 @@ if extra.is_file():
     BASE = merge_catalog(BASE, json.loads(extra.read_text()))
 
 
+TRANSPORT = "dns"
+
+
+def compute_dns(app):
+    """Use the enrolled DNS name for transport and retain host for source checks."""
+    name = app["dns"]
+    if not re.fullmatch("[a-z][a-z0-9-]{0,39}", name):
+        raise ValueError("无效计算节点名称")
+    return name + "-test.internal.example.org"
+
+
+def compute_host(app):
+    return compute_dns(app) if TRANSPORT == "dns" else app["host"]
+
+
+def compute_hosts():
+    return sorted(compute_host(app) for app in COMPUTE.values() if not app.get("retired"))
+
+
 def build_catalog(instances):
     APPS = copy.deepcopy(BASE + instances)
     BY_ID = {a["id"]: a for a in APPS}

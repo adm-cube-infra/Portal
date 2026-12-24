@@ -292,7 +292,7 @@ def work():
                     return
                 JOURNAL.unlink()
             phase(seq, "running")
-            nodes = sorted(engine.NODES[n] for n, app in engine.COMPUTE.items() if not app.get("retired"))
+            nodes = engine.compute_hosts()
             remote = {}
             if i == "ca":
                 trust(nodes, None)

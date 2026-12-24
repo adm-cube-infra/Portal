@@ -1,7 +1,7 @@
 """Route by enrolled Web instance ID, independent of compute membership."""
 
 from pathlib import Path
-import hashlib, ipaddress, json, secrets, subprocess
+import hashlib, ipaddress, re, json, secrets, subprocess
 import storage
 
 CONFIG = Path("/etc/cube-policy/web-trust.json")
@@ -21,7 +21,13 @@ def targets(apps):
         site = a["id"]
         if site in mapping:
             host, port = mapping[site]
-            result[site] = [str(ipaddress.IPv4Address(host)), int(port)]
+            if not (isinstance(host, str) and len(host) <= 235 and "." in host
+                    and all(re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in host.split("."))
+                    and type(port) is int and 1 <= port <= 65535):
+                raise ValueError("invalid web SSH domain or port")
+            if not re.search("[a-z]",host.rsplit(".",1)[1]):
+                host = str(ipaddress.IPv4Address(host))
+            result[site] = [host, port]
         elif not (Path("/etc/cube-edge") / site / "config").is_file():
             raise ValueError("missing trust target")
     return result
@@ -90,15 +96,16 @@ def site_keys(d):
         ):
             raise PermissionError
         req["keys"] = modules.credentials(app)
-        purposes = ["oidc", "bindings", "push", "slo"] + (
-            ["summary"] if app["kind"] == "usage" else []
-        )
-        expected += (
-            ":"
-            + hashlib.sha256(
-                "".join(modules.secret(app, k) for k in purposes).encode()
-            ).hexdigest()
-        )
+    purposes = ["oidc", "bindings", "push", "slo"]
+    if app["kind"] == "usage":
+        purposes.append("summary")
+    digest = hashlib.sha256(
+        "".join(modules.secret(app, k) for k in purposes).encode()
+    ).hexdigest()
+    if d["op"] == "key-probe":
+        req["expected"] = digest
+    else:
+        expected += ":" + digest
     mapping = targets([app])
     if site in mapping:
         host, port = mapping[site]

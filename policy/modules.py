@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 # OIDC redirect, home, administrator, needs a local policy replica.
+MANAGEMENT_HOST = ""
 TYPES = {
     "ai": ("/oauth/oidc", "/sign-in?via=cube", True, True),
     "overleaf": ("/oidc/login/callback", "/oidc/login", True, True),
@@ -35,7 +36,10 @@ def address(value, origin=False):
         u.scheme != "https"
         or not u.hostname
         or u.username is not None
-        or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", u.hostname)
+        or len(u.hostname) > 253
+        or "." not in u.hostname
+
+        or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in u.hostname.split("."))
         or u.port == 0
         or (origin and u.path not in ("", "/"))
     ):
@@ -227,7 +231,7 @@ def credentials(app):
             site=app["id"],
             bind="127.0.0.1",
             port=9444,
-            logout="https://192.0.2.229/edge-end",
+            logout="https://" + (MANAGEMENT_HOST or f"management{suffix}.{internal or 'internal.example.org'}") + "/edge-end",
             push=secret(app, "push"),
             clients={app["kind"]: secret(app, "slo")},
         )
@@ -249,21 +253,10 @@ def plan(current, data, engine):
             raise ValueError("应用已移除或不存在")
         if op == "scope":
             impact = change_scope(item, data, new, engine.COMPUTE)
-        elif op in ("relocate", "rekey"):
+        elif op == "rekey":
             if item["phase"] not in ("ready","disabled","maintenance"):
                 raise ValueError("请先让应用进入维护，再修改接入信息")
-            if op == "rekey":
-                item["keyRef"] = str(uuid4())
-            else:
-                replacement = descriptor(item | {
-                    "ip": data.get("ip"), "origin": data.get("origin"),
-                    "redirect": data.get("redirect"), "receiver": data.get("receiver"),
-                    "publicOrigin": data.get("publicOrigin")}, engine.COMPUTE)
-                if bool(item.get("published")) != bool(replacement.get("published")):
-                    raise ValueError("变更地址时需保留当前内外网接入范围")
-                for key in ("origin","links","publicOrigin","callback","publicCallback","receiver","radiusIp"):
-                    if key in replacement:
-                        item[key]=replacement[key]
+            item["keyRef"] = str(uuid4())
         elif op == "rename":
             item["title"] = title(data.get("title"))
         elif op in TRANSITIONS[item["phase"]]:
@@ -397,7 +390,7 @@ def project_directory(cfg):
     event = cfg.get("module_event", {})
     if event.get("revision") != cfg["revision"] or event.get("op") not in (
         "register",
-        "rename", "relocate", "rekey",
+        "rename", "rekey",
         "remove",
     ):
         return

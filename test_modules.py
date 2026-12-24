@@ -105,12 +105,10 @@ class Instances(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.change("rekey",**args)
                 self.change("maintain",**args)
-                url="https://new-"+kind+".example.edu"
-                b=self.change("relocate",origin=url,redirect=url+"/cb",ip="192.0.2.88",**args)
-                self.assertEqual(a["id"],b["id"])
-                self.assertEqual(b["origin"],url if kind!="bmc" else "https://192.0.2.88")
+                with self.assertRaises(ValueError):
+                    self.change("relocate",**args)
                 c=self.change("rekey",**args)
-                self.assertNotEqual(modules.secret(c,"oidc"),modules.secret(b,"oidc"))
+                self.assertNotEqual(modules.secret(c,"oidc"),modules.secret(a,"oidc"))
                 self.assertEqual(c["instance"],a["instance"])
                 self.assertEqual(c["group"],a["group"])
 

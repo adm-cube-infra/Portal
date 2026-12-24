@@ -1,5 +1,7 @@
 # 域名不带协议。生产环境可将 host_suffix 设为 ""。
 site:
+  transport: dns  # dns 使用内网域名，ip 使用登记 IPv4。两端保持一致。
+  # 可直接填管理内网域名，如 management-test.internal.example.org，首装时须可解析。
   management_ip: 192.0.2.229
   internal_domain: internal.example.org
   external_domain: external.example.org
@@ -22,9 +24,9 @@ portal:
   ldap_base_dn: dc=cube,dc=test
   ldap_reader: CUBE_LDAP_READER
   admin_email: akadmin@example.test
-# 每行一台异机 Web 实例，填写实例 ID、SSH 地址、端口。与计算节点登记无关。
+# 每行一台异机 Web 实例，填写实例 ID、SSH 内网域名或 IPv4、端口。与计算节点登记无关。
 web_trust: []
-#  - {site: ai0123456789abcdef0123, host: 192.0.2.20, port: 22}
+#  - {site: ai0123456789abcdef0123, host: ai.internal.example.org, port: 22}
 management: {dns: management, title: 管理节点, gid: 31103}
 ports: {ai: 3000, usage: 14885, overleaf: 8081, iam: 9000}
 smtp:

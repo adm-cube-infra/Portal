@@ -435,13 +435,6 @@ class Handler(BaseHTTPRequestHandler):
                     if writing and (storage.pending() or binding_writing):
                         raise ValueError("等待身份关联完成")
                     return self.reply(200, modules.manage(data,current,u["username"],commit))
-                if route=="address-plan":
-                    if not root:
-                        raise PermissionError()
-                    return self.reply(200,dict(revision=current["revision"],
-                        nodes=[e.BY_ID[n].get("dns",n) for n in e.NODES],
-                        services=[a["origin"] for a in current.get("modules",[]) if a["phase"]!="removed"],
-                        current=dict(ip=e.NODES["m"],suffix=suffix,domain=domains[0])))
                 if route == "nodes":
                     import enroll
 

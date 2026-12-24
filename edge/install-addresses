@@ -1,0 +1,16 @@
+#!/bin/bash
+# On M: bash edge/install-addresses controller "$MGMT" "$M" "$ID"
+# Remote Web: append the stable local Web name and its installed IPv4.
+set -euo pipefail
+umask 077
+src=$(dirname "$0")
+d=/usr/local/lib/cube-addresses
+install -d -m755 "$d"
+install -m644 "$src/refresh.py" "$d/"
+if [[ $1 == controller ]];then
+ install -m644 cube-portal/management/node_addresses.py "$d/"
+fi
+install -m644 "$src"/cube-addresses.{service,timer} /etc/systemd/system/
+python3 -I "$d/refresh.py" init "$@"
+systemctl daemon-reload
+systemctl enable --now cube-addresses.timer

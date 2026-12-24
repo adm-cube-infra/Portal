@@ -108,7 +108,18 @@ def envfile(name, values):
 
 def generate(cfg):
     site = cfg["site"]
-    addr = str(ipaddress.IPv4Address(site["management_ip"]))
+    # The first render needs an address for local listeners and source ACLs.
+    endpoint = site["management_ip"]
+    if endpoint == "management" + site["host_suffix"] + "." + site["internal_domain"]:
+        import socket
+        try:
+            ips = {row[4][0] for row in socket.getaddrinfo(domain(endpoint), None, socket.AF_INET)}
+        except socket.gaierror as exc:
+            raise ValueError("cannot resolve management hostname") from exc
+        check(len(ips) == 1, "management hostname must resolve to one IPv4")
+        endpoint = ips.pop()
+    addr = str(ipaddress.IPv4Address(endpoint))
+    check(site["transport"] in ("dns", "ip"), "site.transport")
     suffix = site["host_suffix"]
     check(re.fullmatch("(?:-[a-z0-9-]{1,24})?", suffix), "host_suffix")
     internal = domain(site["internal_domain"])
@@ -206,7 +217,10 @@ def generate(cfg):
         sid=row["site"]
         check(re.fullmatch(r"(ai|usage|overleaf)[0-9a-f]{20}",sid) and sid not in mapping,"web_trust.site")
         check(type(row["port"]) is int and 1<=row["port"]<=65535,"web_trust.port")
-        mapping[sid]=[str(ipaddress.IPv4Address(row["host"])),row["port"]]
+        host = domain(row["host"])
+        if not ("." in host and re.search("[a-z]",host.rsplit(".",1)[1])):
+            host = str(ipaddress.IPv4Address(host))
+        mapping[sid]=[host,row["port"]]
     write("web-trust.json",json.dumps(mapping))
     edit("policy/cert_checks.py", {
         'LDAP_PORT = 636': 'LDAP_PORT = '+str(p["ldap_port"]),
@@ -310,6 +324,9 @@ def generate(cfg):
         not re.search(r"password\s*=", p["dsn"], re.I) and "://" not in p["dsn"],
         "use peer authentication or PGPASSFILE",
     )
+    if site["transport"] == "ip":
+        edit("policy/engine.py", {'TRANSPORT = "dns"': 'TRANSPORT = "ip"'})
+        edit("policy/modules.py", {'MANAGEMENT_HOST = ""': 'MANAGEMENT_HOST = "' + addr + '"'})
     env.update(
         CUBE_PORTAL_DSN=p["dsn"],
         CUBE_SESSION_HOST=domain(p["session_host"] or addr),
@@ -392,6 +409,8 @@ def main():
         parser.error("choose a new output directory")
     try:
         cfg = read(args.config)
+        if isinstance(cfg, dict) and isinstance(cfg.get("site"), dict):
+            cfg["site"].setdefault("transport","ip")
         if isinstance(cfg, dict) and isinstance(cfg.get("portal"), dict):
             cfg.setdefault("web_trust",[])
             cfg["portal"].setdefault("recovery_user", "user")
