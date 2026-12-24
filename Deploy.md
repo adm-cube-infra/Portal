@@ -125,7 +125,7 @@ bash edge/install
 cd /root/lab
 source ./site
 export MGMT=management${SUFFIX}.${IN}
-getent ahostsv4 "$MGMT"
+if grep -q '^TRANSPORT = "dns"' cube-portal/policy/engine.py; then getent ahostsv4 "$MGMT"; fi
 openssl verify -CAfile ca.crt -verify_hostname "$MGMT" tls.crt
 cat >internal.template <<'NGINX'
 server {
@@ -140,7 +140,7 @@ server {
  # 独立 Web 主机不在接入网段时，逐个放行其真实源地址。
  deny all;
  location = /cube-node/ {
-    allow @LAN@; deny all;
+    allow @M@; allow @LAN@; deny all;
     client_max_body_size 1m;
     proxy_pass http://unix:/run/cube-policy/admin.sock;
  }
@@ -160,7 +160,7 @@ server {
  # IP 模式下独立 Web 需在 logout.nginx 的 /edge-end 内精确放行其来源和 M，其他来源 deny all。
  include /root/lab/edge/logout.nginx;
  location = /cube-node/ {
-    allow @LAN@; deny all;
+    allow @M@; allow @LAN@; deny all;
     client_max_body_size 1m;
     proxy_pass http://unix:/run/cube-policy/admin.sock;
  }
