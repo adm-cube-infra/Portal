@@ -23,3 +23,16 @@ FROM (SELECT payload::jsonb FROM revisions ORDER BY revision DESC LIMIT 1) c,
 LATERAL jsonb_array_elements(c.payload->'modules') m
 EXCEPT SELECT instance,kind,ref FROM cube_instances;
 COMMIT;
+
+-- One admission per Web instance. Never store plaintext tickets or receipts.
+CREATE TABLE IF NOT EXISTS toolkit_admission (
+    instance uuid PRIMARY KEY REFERENCES cube_instances(instance),
+    phase text NOT NULL CHECK (phase IN ('ticket','claimed','healthy','failed','linked','detached','cancelled','removed')),
+    actor text NOT NULL,
+    ticket text UNIQUE, expiry timestamptz, receipt text UNIQUE, previous text,
+    detail text NOT NULL DEFAULT '', updated timestamptz NOT NULL DEFAULT now(),
+    host inet, port integer, host_key text, db_port integer,
+    sources jsonb NOT NULL DEFAULT '{}'
+);
+GRANT SELECT,INSERT,UPDATE ON toolkit_admission TO "cube-policy";
+GRANT SELECT ON toolkit_admission TO root;

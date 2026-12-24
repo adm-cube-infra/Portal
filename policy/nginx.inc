@@ -25,3 +25,11 @@ location ^~ /static/cube/ {
     add_header X-Content-Type-Options nosniff always;
     add_header Cache-Control "no-cache" always;
 }
+location = /cube-toolkit/ {
+    allow 192.0.2.229; allow 192.0.2.0/24; deny all;
+    access_log off;
+    client_max_body_size 8k;
+    proxy_set_header Host $host;
+    proxy_set_header X-Cube-Client-IP $remote_addr;
+    proxy_pass http://unix:/run/cube-policy/admin.sock;
+}

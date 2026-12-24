@@ -14,7 +14,7 @@ TARGET = re.compile(r"(mysql-(?:ca|server|client))@(usage[a-f0-9]{20})@([a-f0-9-
 
 
 def sites():
-    mapping = json.loads(web_trust.CONFIG.read_text()) if web_trust.CONFIG.exists() else {}
+    mapping = web_trust.destinations()
     if not any(k.startswith("usage") for k in mapping):
         return {}
     cfg = json.loads(storage.scalar("SELECT payload FROM active_policy"))

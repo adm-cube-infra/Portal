@@ -67,8 +67,14 @@ def main():
     if not re.fullmatch("(ai|usage|overleaf)[a-f0-9]{20}", site):
         raise ValueError()
     base = Path("/etc/cube-edge") / site
+    toolkit = sys.argv[1:]
+    if toolkit:
+        # A forced key may manage only the sites enrolled by that authority.
+        if (len(toolkit) != 1 or not re.fullmatch("[a-f0-9]{64}", toolkit[0])
+                or (base / "authority").read_text().strip() != toolkit[0]):
+            raise PermissionError()
     if req["op"] in ("key-probe","key-install","usage-node","mysql-cert"):
-        sys.path.insert(0,"/usr/local/lib/cube-policy")
+        sys.path.insert(0, str(base) if toolkit else "/usr/local/lib/cube-policy")
         import site_keys
         with (base / "web-lock").open("a") as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)

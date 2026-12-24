@@ -1,5 +1,6 @@
 """Site-local Overleaf adapter. MongoDB must support transactions."""
 from datetime import datetime, timezone
+import os
 
 from bson import ObjectId
 from pymongo import MongoClient
@@ -12,9 +13,9 @@ from service import select
 class Adapter:
     def __init__(self, instance, uri="mongodb://mongo/sharelatex?replicaSet=overleaf", host="redis"):
         self.instance = instance
-        self.db = MongoClient(uri, serverSelectionTimeoutMS=3000).get_default_database()
+        self.db = MongoClient(os.environ.get("OVERLEAF_MONGO_URL", uri), serverSelectionTimeoutMS=3000).get_default_database()
         self.verify_instance()
-        self.cache = Redis(host=host, socket_timeout=3, socket_connect_timeout=3)
+        self.cache = Redis(host=host, password=os.environ.get("OVERLEAF_REDIS_PASS"), socket_timeout=3, socket_connect_timeout=3)
 
     def verify_instance(self, session=None):
         row = self.db.CUBE_INSTANCE.find_one({"_id": "site"}, session=session)

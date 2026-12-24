@@ -1153,8 +1153,21 @@ document.addEventListener("click",async event=>{
   catch{btn.textContent="请手动复制"}
   setTimeout(()=>btn.textContent="复制 UUID",1800);
 });
+function downloadConfig(config){
+  const url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)+"\n"],{type:"application/yaml"}));
+  const link=document.createElement("a");
+  link.download="config.yaml";
+  link.href=url;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),10000);
+}
+function clearJoin(){
+  $("#join-code").hidden=true;
+  $("#join-token").value="";
+  $("#join-config").onclick=null;
+}
 const nodeLabels={archiving:"归档中",new:"待接入",cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",rotate:"等待轮换凭据",update:"等待更新组件"};
-const nodeOps={cancel:"取消本次接入",publish:"开通外网 SSH",unpublish:"撤下外网 SSH",ticket:"重新签发令牌",enable:"确认启用",maintain:"进入维护",disable:"停用",detach:"解除接入",archive:"归档",retry:"重试",rotate:"轮换通信与采集凭据",update:"更新组件"};
+const nodeOps={cancel:"取消本次接入",publish:"开通外网 SSH",unpublish:"撤下外网 SSH",ticket:"重新签发令牌",enable:"确认启用",maintain:"进入维护",disable:"停用",detach:"强制解除",archive:"永久归档",retry:"重试",rotate:"轮换通信与采集凭据",update:"更新组件"};
 let nodePoll,nodeBusy=false;
 async function nodes(data={op:"list"}) {
   if(nodeBusy)return;
@@ -1163,8 +1176,7 @@ async function nodes(data={op:"list"}) {
   $("#nodes-register").inert=$("#node-cards").inert=true;
   try{
     if(["ticket","register","cancel"].includes(data.op)){
-      $("#join-code").hidden=true;
-      $("#join-token").value="";
+      clearJoin();
     }
     const readNodes=async()=>{
       for(let i=0;;i++){
@@ -1176,6 +1188,8 @@ async function nodes(data={op:"list"}) {
     if(out.token){
       $("#join-code").hidden=false;
       $("#join-token").value=out.token;
+      $("#join-config").hidden=!out.config;
+      if(out.config)$("#join-config").onclick=()=>downloadConfig(out.config);
       $("#join-instance").innerHTML=uuidLine(out.instance);
       $("#join-uid").textContent=out.instance;
       $("#node-cards-query").value="";
@@ -1190,7 +1204,7 @@ async function nodes(data={op:"list"}) {
     const current=items.find(x=>x.id===occupant);
     $("#nodes-register button").disabled=blocked||!!occupant;
     $("#node-occupant").textContent=current?
-      current.title+" · "+nodeLabels[current.phase]+"，完成后可接入下一台。":"";
+      current.title+" · "+nodeLabels[current.phase]+"，完成后可接入下一台。":occupant?"应用 "+occupant+" 正在接入，请先完成或取消。":"";
     for(const input of $("#nodes-register").querySelectorAll("input"))input.disabled=!!occupant;
     $("#node-cards").innerHTML=items.map(r=>{
       const ops=({new:["ticket"],cancelled:[],publish:["unpublish"],ticket:["ticket"],failed:/^(enable|disable|maintain|detaching|archiving|rotate|publish|unpublish) \//.test(r.detail)?["retry"]:["retry","ticket"],ready:["enable","disable"],active:["maintain","disable"],maintenance:["enable","disable","rotate","update"],disabled:["enable","detach"],detached:["archive","ticket"],archived:[]})[r.phase]||[];
@@ -1204,7 +1218,7 @@ async function nodes(data={op:"list"}) {
     }).join("")||"暂无计算节点";
     filterInstances("node-cards");
     $("#node-events").innerHTML=events.map(x=>'<p>'+esc([x.stamp,x.node,x.actor,nodeLabels[x.phase],x.detail].join(' · '))+'</p>').join("");
-    if(!items.some(x=>x.phase==="ticket"&&x.valid&&x.id===$("#join-code").dataset.node)){$("#join-code").hidden=true;$("#join-token").value=""}
+    if(!items.some(x=>x.phase==="ticket"&&x.valid&&x.id===$("#join-code").dataset.node)){clearJoin()}
   }catch(e){$("#nodes-register button").disabled=true;$("#node-cards").replaceChildren();$("#node-error").textContent=e.message}
   finally{
     nodeBusy=false;
@@ -1214,11 +1228,11 @@ async function nodes(data={op:"list"}) {
 }
 $("#nodes-open").onclick=()=>{$("#node-cards-query").value="";$("#nodes-dialog").showModal();nodes()};
 $("#nodes-close").onclick=()=>$("#nodes-dialog").close();
-$("#nodes-dialog").onclose=()=>{clearTimeout(nodePoll);$("#join-token").value="";$("#join-code").hidden=true};
+$("#nodes-dialog").onclose=()=>{clearTimeout(nodePoll);clearJoin()};
 $("#nodes-register").onsubmit=e=>{e.preventDefault();if(blocked||$("#nodes-register button").disabled)return;nodes({op:"register",...Object.fromEntries(new FormData(e.target))})};
 $("#node-cards").onclick=e=>{
   const {node:id,epoch,op}=e.target.dataset;
-  if(id&&confirm(nodeOps[op]+" · "+id+"？"+(op==="cancel"?"仅撤销 IAM 侧接入，目标机上的安装和文件会保留。":"")))nodes({op,id,epoch:Number(epoch)});
+  if(id&&confirm(nodeOps[op]+" · "+id+"？"+(["cancel","detach"].includes(op)?"仅撤销 IAM 侧接入，目标机上的安装和文件会保留。":op==="archive"?"永久封存此 UUID，不能恢复。":"")))nodes({op,id,epoch:Number(epoch)});
 };
 
 // Application instances are managed only from the superuser console.
@@ -1226,7 +1240,7 @@ $("#node-cards").onclick=e=>{
   const dialog = $("#module-dialog"), list=$("#module-list"), form=$("#module-add");
   const types={ai:"Cube AI",overleaf:"Overleaf",usage:"Cube Usage",oidc:"OIDC",bmc:"BMC"};
   const labels={ready:"待启用",active:"已启用",maintenance:"维护中",disabled:"已停用"};
-  const actions={rekey:"轮换接入密钥",scope:"管理范围",enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"移除",credentials:"接入配置"};
+  const actions={rekey:"轮换接入密钥",scope:"管理范围",enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"永久注销",credentials:"手动接入配置",toolkit:"下载 config.yaml",cancel:"取消接入",detach:"强制解除"};
   let catalog, writing=false, timer, pendingDevice, secretTimer;
   const radius=$("#radius-config"), key=$("#radius-secret");
   function conceal(){
@@ -1283,17 +1297,35 @@ $("#node-cards").onclick=e=>{
       catalog=await request("modules",{op:"list"});
       if(!dialog.open)return;
       const pending=catalog.busy||blocked;
-      notice(pending?"策略同步中 · 版本 "+catalog.revision:"已生效 · 版本 "+catalog.revision);
+      notice(pending?"策略同步中 · 版本 "+catalog.revision:catalog.occupant?"正在接入 "+catalog.occupant+"，请先完成或取消。":"已生效 · 版本 "+catalog.revision);
       form.querySelector("button").disabled=pending;
       function summary(row,state){
         return '<section data-instance-row="'+esc(row.instance)+'"><div class="bar"><strong>'+esc(row.title)+'</strong><span>'+state+'</span></div><p>'+esc(row.origin||row.id)+'</p>'+uuidLine(row.instance)+'</section>';
       }
       list.innerHTML=catalog.infrastructure.map(x=>summary(x,"基础设施")).join("")+catalog.items.map(item=>{
         const opts={ready:["enable","remove"],active:["maintain","disable"],maintenance:["enable","disable"],disabled:["enable","remove"]}[item.phase];
-        return '<section data-instance-row="'+esc(item.instance)+'"><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p>'+uuidLine(item.instance)+'<div class="module-buttons">'+[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename",...(item.phase!=="active"?["rekey"]:[]),...(item.kind==="usage"&&["ready","active"].includes(item.phase)?["scope"]:[]),...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
+        const t=item.toolkit, phase=t?.phase;
+        const text={ticket:t?.valid?"等待安装 · 令牌 20 分钟有效":"令牌已过期，请重新下载",claimed:"已领取配置 · 等待健康回执",failed:"部署失败 · "+(t?.detail||"")+"，排障后重新运行 bin/up",healthy:"健康检查通过 · 请核对 SSH 主机指纹并确认启用",linked:item.phase==="disabled"?"已停用 · 运行 bin/remove 后自动解除关联":"已关联",detached:"已解除关联 · 恢复请使用原 Toolkit 目录",cancelled:"已取消接入 · 可重新下载配置"};
+        const buttons=[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename"];
+        if(item.receiver){
+          if(["ready","disabled"].includes(item.phase)&&(!t||["ticket","detached","cancelled"].includes(phase)))buttons.push("toolkit");
+          if(["ticket","claimed","failed","healthy"].includes(phase))buttons.push("cancel");
+          if(phase==="linked")buttons.push("detach");
+        }
+        if(item.phase!=="active"&&(!t||phase==="linked"))buttons.push("rekey");
+        if(item.kind==="usage"&&["ready","active"].includes(item.phase)&&!["claimed","failed","healthy"].includes(phase))buttons.push("scope");
+        buttons.push(...opts.filter(op=>op!=="enable"||!t||["healthy","linked"].includes(phase)));
+        const missing=t?.missingStream?.length?'<p>缺少采集公钥 · '+esc(t.missingStream.join("、"))+'。请先在节点运行 bin/collect 补录公钥，再同步 Usage。</p>':"";
+        const sources=t?.pendingSources?.length?'<p>采集配置待同步 · '+esc(t.pendingSources.join("、"))+'。请先在该 Usage 实例运行 bin/up，再在相关节点运行 bin/collect。移除来源后也要同步以关闭旧连接。</p>':t?.configuredSources?'<p>Usage 已配置 '+t.configuredSources.length+' 个节点。请在节点运行 bin/collect，并在台账核对最新采样。</p>':"";
+        const status=t?'<p>'+esc(text[phase])+'</p>'+(t.hostFingerprint?'<p>SSH '+esc(t.host)+':'+esc(t.port)+' · <code style="overflow-wrap:anywhere">'+esc(t.hostFingerprint)+'</code></p>':''):'';
+        return '<section data-instance-row="'+esc(item.instance)+'"><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p>'+uuidLine(item.instance)+status+missing+sources+'<div class="module-buttons">'+buttons.map(op=>{
+          const disabled=(pending&&!(op==="detach"&&item.stopRevision===catalog.revision))||(op==="toolkit"&&catalog.occupant&&catalog.occupant!==item.id);
+          const label=op==="enable"&&phase==="healthy"?"确认启用":actions[op];
+          return '<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(disabled?"disabled":"")+'>'+label+'</button>';
+        }).join("")+'</div></section>';
       }).join("")+catalog.removed.map(x=>summary(x,"已移除")).join("");
       filterInstances("module-list");
-      if(pending)timer=setTimeout(render,1600);
+      if(pending||catalog.occupant&&!pendingDevice)timer=setTimeout(render,2500);
       else if(pendingDevice){
         const instance=pendingDevice;
         pendingDevice=null;
@@ -1302,7 +1334,7 @@ $("#node-cards").onclick=e=>{
     }catch(e){notice(e.message)}
   }
   async function write(data){
-    if(writing || blocked || !catalog || catalog.busy)return;
+    if(writing || !catalog || ((blocked||catalog.busy)&&data.op!=="detach"))return;
     writing=true;form.inert=list.inert=true;
     conceal();
     $("#module-config").hidden=true;
@@ -1321,6 +1353,14 @@ $("#node-cards").onclick=e=>{
         payload.ticket=ticket;
       }
       const result=await request("modules",payload,AbortSignal.timeout(50000));
+      if(data.op==="toolkit"){
+        if(dialog.open){
+          downloadConfig(result.config);
+          $("#registered-instance").innerHTML="请将 config.yaml 保存在该实例专属 Toolkit 目录，核对证书路径后运行 bin/up。"+uuidLine(data.instance);
+          timer=setTimeout(render,350);
+        }
+        return;
+      }
       if(data.op==="credentials"){
         if(!dialog.open)return;
         if(result.ip && result.secret){
@@ -1362,7 +1402,10 @@ $("#node-cards").onclick=e=>{
     }else if(op==="rename"){
       const title=prompt("应用名称",item.title);
       if(title)await write({op,instance,title});
-    }else if(op==="credentials"||confirm(actions[op]+"「"+item.title+"」？"))await write({op,instance});
+    }else{
+      const warning={cancel:"仅撤销 IAM 侧接入，不清理目标机。",detach:"仅解除 IAM 关联，不清理目标机。常规卸载请先停用再在目标机运行 bin/remove。",remove:"永久封存此 UUID，无法恢复。目标机文件需另行清理。",toolkit:"配置含一次性令牌，重新签发会使旧令牌失效。",enable:item.toolkit?.phase==="healthy"?"请确认本机 SSH 主机指纹与门户一致。":""};
+      if(op==="credentials"||confirm(actions[op]+"「"+item.title+"」？"+(warning[op]||"")))await write({op,instance});
+    }
   };
   function sourceFields(item={}){
     return '<label><input type="checkbox" name="allSources" '+(item.allSources?"checked":"")+'> 全部计算节点（含后续接入）</label>'+

@@ -222,12 +222,19 @@ def usage_lifecycle(db, r):
     import web_trust
 
     phase = r["phase"]
-    if phase == "enable" and not r["restore_host"]:
-        return
     terminal = phase == "archiving" or (phase == "cancelling" and r["join_origin"] == "cancelled")
     action = "retire" if terminal else "restore" if phase == "enable" else "detach"
     cfg = json.loads(db.execute("SELECT payload FROM active_policy").fetchone()["payload"])
+    bindings = {x["ref"]: x["sources"] if x["phase"]=="linked" else {}
+                for x in db.execute("""SELECT i.ref,t.phase,t.sources FROM toolkit_admission t
+                                        JOIN cube_instances i USING(instance) WHERE i.kind='usage'""")}
     for app in cfg.get("modules", []):
+        if app["id"] in bindings:
+            bound=bindings[app["id"]].get(r["app"]["id"])
+            if (bound.get("instance") if isinstance(bound,dict) else bound)!=r["app"]["instance"]:
+                continue
+        elif phase=="disable" or (phase=="enable" and not r["restore_host"]):
+            continue
         if app["kind"] != "usage" or app["phase"] == "removed":
             continue
         if app["phase"] == "ready" and not app.get("stopRevision"):
@@ -318,8 +325,9 @@ def process(db, r):
                     "外网 SSH 已开通" if phase == "publish" else "外网 SSH 已撤下",
                 )
                 return
-        if phase == "enable":
+        if phase in ("enable", "disable"):
             usage_lifecycle(db, r)
+        if phase == "enable":
             db.execute("UPDATE enrolled SET restore_client=NULL,restore_host=NULL WHERE id=%s", (node,))
         usage(phase != "disable")
         change(dict(enable="active", maintain="maintenance", disable="disabled")[phase])

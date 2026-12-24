@@ -65,6 +65,7 @@ class RemoteMySQL(unittest.TestCase):
         config = p/"web-trust.json"
         config.write_text(json.dumps({self.site:["w.example.org",22]}))
         self.enterContext(patch.object(web_trust, "CONFIG", config))
+        self.enterContext(patch.object(web_trust, "admissions", return_value={}))
         self.enterContext(patch.object(site_keys, "ROOT", p/"etc"))
         self.enterContext(patch.dict(sys.modules, mysql_tls=tls, service_keys=SimpleNamespace(LABELS={}),
                                      pki=SimpleNamespace(unpack=Mock())))

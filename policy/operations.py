@@ -32,6 +32,9 @@ def publish(cfg, *, create_policy=False):
             raise RuntimeError("stale policy")
         if create_policy:
             event = cfg.get("module_event", {})
+            if event.get("revision") == cfg["revision"] and event.get("op") in ("enable","cancel","detach","remove"):
+                import toolkit
+                toolkit.publish(db, event, cfg["actor"])
             if event.get("op") == "register" and event.get("revision") == cfg["revision"]:
                 import instances
                 app = next(a for a in cfg["modules"] if a["instance"] == event["instance"])

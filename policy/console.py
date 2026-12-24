@@ -322,6 +322,20 @@ class Handler(BaseHTTPRequestHandler):
                         self.headers["X-Cube-Client-IP"],
                     ),
                 )
+            if self.path == "/cube-toolkit/":
+                import toolkit
+
+                size = int(self.headers["Content-Length"])
+                if (self.headers.get("Host") != "portal" + suffix + "." + domains[0]
+                        or not 0 < size <= 8192):
+                    raise PermissionError
+                data = json.loads(self.rfile.read(size))
+                with lock:
+                    if data.get("op") == "removed" and (ops.records(True) or storage.pending() or binding_writing
+                            or storage.scalar("SELECT EXISTS(SELECT 1 FROM cert_events WHERE phase NOT IN ('done','failed','rolled_back'))")):
+                        raise ValueError("请等待管理任务完成后重试")
+                    result = toolkit.machine(data, self.headers["X-Cube-Client-IP"], e.read(), commit)
+                return self.reply(200, result)
             if self.path == "/cube-node/":
                 size = int(self.headers["Content-Length"])
                 if not 0 < size <= 2**20:

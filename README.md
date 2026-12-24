@@ -1,5 +1,7 @@
 # Cube Portal
 
+[使用 Cube Toolkit 部署](https://github.com/adm-cube-infra/Toolkit/blob/main/Management.md) · [门户接入与移除](https://github.com/adm-cube-infra/Docs/blob/main/deployment/toolkit.md)
+
 超级管理员可预览受影响的账号与节点任务，轮换服务凭据。 详见[部署和维护指南](Deploy.md)。
 
 [部署指南](Deploy.md) · 部署在 SSO 所在主机，内置管理节点身份与策略回执，无需下载 Compute。

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import hashlib, ipaddress, re, json, secrets, subprocess
-import storage
+import storage, tempfile
 
 CONFIG = Path("/etc/cube-policy/web-trust.json")
 
@@ -14,59 +14,68 @@ def receipt(seq, site, step, detail):
     )
 
 
-def targets(apps):
+def admissions():
+    with storage.connect() as db:
+        return {site: (host, port, pin) if phase=="linked" else None
+                for site,phase,host,port,pin in db.execute(
+                    """SELECT i.ref,t.phase,host(t.host),t.port,t.host_key
+                       FROM toolkit_admission t JOIN cube_instances i USING(instance)""")}
+
+
+def destinations():
     mapping = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    for site, endpoint in admissions().items():
+        if endpoint:
+            mapping[site] = endpoint
+        else:
+            mapping.pop(site,None)
+    return mapping
+
+
+def targets(apps):
+    mapping = destinations()
     result = {}
     for a in apps:
         site = a["id"]
         if site in mapping:
-            host, port = mapping[site]
+            host, port, *pins = mapping[site]
             if not (isinstance(host, str) and len(host) <= 235 and "." in host
                     and all(re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in host.split("."))
                     and type(port) is int and 1 <= port <= 65535):
                 raise ValueError("invalid web SSH domain or port")
             if not re.search("[a-z]",host.rsplit(".",1)[1]):
                 host = str(ipaddress.IPv4Address(host))
-            result[site] = [host, port]
+            result[site] = [host, port, *pins]
         elif not (Path("/etc/cube-edge") / site / "config").is_file():
             raise ValueError("missing trust target")
     return result
 
 
+def invoke(target, req, timeout):
+    host, port, *pins = target
+    with tempfile.NamedTemporaryFile("w") as known:
+        path = "/etc/cube-links/web-hosts"
+        if pins:
+            if len(pins)!=1 or not re.fullmatch(r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}",pins[0]):
+                raise ValueError("invalid Toolkit SSH host pin")
+            name = host if port==22 else f"[{host}]:{port}"
+            known.write(f"{name} {pins[0]}\n")
+            known.flush()
+            path = known.name
+        return subprocess.run([
+            "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
+            "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile="+path,
+            "-p", str(port), "-i", "/etc/cube-links/toolkit-web" if pins else "/etc/cube-links/web", "root@" + host, "cube-web-trust",
+        ], input=json.dumps(req), text=True, check=True, timeout=timeout, capture_output=True)
+
+
 def distribute(seq, targets, step, certs):
     digest = hashlib.sha256("".join(certs).encode()).hexdigest()
-    for site, (host, port) in targets.items():
+    for site, target in targets.items():
         request = dict(site=site, nonce=secrets.token_hex(24), op=step)
-        command = [
-            "ssh",
-            "-F",
-            "/dev/null",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=6",
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "UserKnownHostsFile=/etc/cube-links/web-hosts",
-            "-p",
-            str(port),
-            "-i",
-            "/etc/cube-links/web",
-            "root@" + host,
-            "cube-web-trust",
-        ]
         try:
-            result = subprocess.run(
-                command,
-                input=json.dumps(dict(request, certs=certs)),
-                text=True,
-                check=True,
-                timeout=150,
-                capture_output=True,
-            )
+            result = invoke(target, dict(request,certs=certs), 150)
             if json.loads(result.stdout) != dict(request, digest=digest):
                 raise RuntimeError("Web trust receipt mismatch")
         except Exception:
@@ -115,37 +124,7 @@ def site_call(app, req, *, timeout):
     site = app["id"]
     mapping = targets([app])
     if site in mapping:
-        host, port = mapping[site]
-        answer = subprocess.run(
-            [
-                "ssh",
-                "-F",
-                "/dev/null",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=6",
-                "-o",
-                "IdentitiesOnly=yes",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                "GlobalKnownHostsFile=/dev/null",
-                "-o",
-                "UserKnownHostsFile=/etc/cube-links/web-hosts",
-                "-p",
-                str(port),
-                "-i",
-                "/etc/cube-links/web",
-                "root@" + host,
-                "cube-web-trust",
-            ],
-            input=json.dumps(req),
-            text=True,
-            check=True,
-            capture_output=True,
-            timeout=timeout,
-        )
+        answer = invoke(mapping[site],req,timeout)
         result = json.loads(answer.stdout)
     else:
         if req["op"] == "mysql-cert" or req.get("action", "").startswith("writer-"):
@@ -181,11 +160,16 @@ def writer_request(app, node, action, **params):
 
 def remote_writer(db, node, local, **params):
     """Find the single collector destination separately from the Web display scope."""
-    mapping = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    mapping = destinations()
     cfg = json.loads(db.execute("SELECT payload FROM active_policy").fetchone()["payload"])
+    managed = admissions()
     target = None
     for app in cfg.get("modules", []):
         if app["kind"] != "usage" or app["phase"] == "removed":
+            continue
+        # Toolkit collectors use independent credentials per Usage UUID.
+        # Do not rotate or overwrite those as a legacy single-destination writer.
+        if app["id"] in managed:
             continue
         if app["id"] not in mapping:
             if app["phase"] != "ready":

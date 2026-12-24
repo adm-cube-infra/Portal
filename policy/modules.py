@@ -260,6 +260,13 @@ def plan(current, data, engine):
             raise ValueError("应用已移除或不存在")
         if op == "scope":
             impact = change_scope(item, data, new, engine.COMPUTE)
+        elif op in ("cancel", "detach"):
+            if not item.get("receiver"):
+                raise ValueError("该应用不支持 Toolkit")
+            item["keyRef"] = str(uuid4())
+            if op == "detach":
+                item["phase"] = "disabled"
+                item.pop("stopRevision", None)
         elif op == "rekey":
             if item["phase"] not in ("ready","disabled","maintenance"):
                 raise ValueError("请先让应用进入维护，再修改接入信息")
@@ -349,14 +356,20 @@ def require_radius():
 
 
 def manage(data, current, actor, commit):
-    import engine, rollout
+    import engine, rollout, toolkit
 
     if data.get("op") == "list":
+        import enroll
+        with toolkit.storage.connect(named=True) as db:
+            states = toolkit.status(db,current.get("modules", []))
+            occupant = toolkit.occupant(db) or enroll.occupying(
+                db.execute("SELECT id,phase,expiry>clock_timestamp() valid FROM enrolled"))
         return dict(
+            occupant=occupant,
             infrastructure=instances.infrastructure(),
             removed=[{k: i[k] for k in ("instance", "title", "kind", "origin", "id")}
                      for i in current.get("modules", []) if i["phase"] == "removed"],
-            items=[i for i in current.get("modules", []) if i["phase"] != "removed"],
+            items=[dict(i, toolkit=states.get(i["instance"])) for i in current.get("modules", []) if i["phase"] != "removed"],
             revision=current["revision"],
             busy=rollout.watermark() != current["revision"],
         )
@@ -374,8 +387,20 @@ def manage(data, current, actor, commit):
         if not item:
             raise ValueError("无此应用")
         return credentials(item)
-    if rollout.watermark() != current["revision"]:
+    app = next((a for a in current.get("modules",[]) if a["instance"]==data.get("instance")
+                and a.get("receiver") and a["phase"]!="removed"), None)
+    # Forced detachment must also work if an unreachable receiver blocked the final denial.
+    if rollout.watermark() != current["revision"] and not (
+            app and data["op"] == "detach" and app.get("stopRevision")==current["revision"]):
         raise ValueError("请等待上一版策略生效")
+    if data["op"] in ("toolkit","cancel","detach") and not app:
+        raise ValueError("请选择有效的 Web 应用实例")
+    if app and data["op"] in ("toolkit","cancel","detach","enable","rekey","scope"):
+        if data.get("revision") != current["revision"]:
+            raise ValueError("策略版本已更新，请重新载入")
+        result = toolkit.admin(app, data["op"], actor)
+        if result:
+            return result
     if data["op"] == "register":
         for _ in range(16):
             try:
@@ -421,7 +446,7 @@ def project_directory(cfg):
     event = cfg.get("module_event", {})
     if event.get("revision") != cfg["revision"] or event.get("op") not in (
         "register",
-        "rename", "rekey",
+        "rename", "rekey", "cancel", "detach",
         "remove",
     ):
         return

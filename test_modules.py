@@ -295,7 +295,7 @@ class Instances(unittest.TestCase):
         self.cfg["roles"]["lab"] = dict(name="Lab", rules={key: True}, roles=[])
         self.cfg["users"]["test"] = dict(rules={key: False, "ssh_c1": True}, roles=["lab"])
         args = dict(op="scope", instance=a["instance"], sources=[], revision=self.cfg["revision"])
-        with patch.object(rollout, "watermark", return_value=args["revision"]), patch.object(
+        with patch("toolkit.admin", return_value=None), patch.object(rollout, "watermark", return_value=args["revision"]), patch.object(
             modules, "secret", return_value="x"*64
         ):
             preview = modules.manage(dict(args, preview=True), self.cfg, "alice", None)

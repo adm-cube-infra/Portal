@@ -2,7 +2,7 @@
 
 import secrets, hashlib, re, ipaddress, json, time, hmac, base64, socket
 from pathlib import Path
-import storage, engine
+import storage, engine, toolkit, os
 from instances import allocate
 from psycopg.types.json import Jsonb
 
@@ -83,7 +83,7 @@ def occupying(items):
 
 
 def check_slot(db, node):
-    owner = occupying(
+    owner = toolkit.occupant(db) or occupying(
         db.execute("SELECT id,phase,expiry>clock_timestamp() valid FROM enrolled")
     )
     if owner and owner != node:
@@ -153,7 +153,7 @@ def admin(data, actor, config):
                 items=items,
                 nextDns=engine.compute_dns(dict(dns="server" + str(number))) if number else None,
                 events=events,
-                occupant=occupying(items),
+                occupant=toolkit.occupant(db) or occupying(items),
                 joinOps=sorted(JOIN_OPS),
             )
         db.execute("SELECT pg_advisory_xact_lock(71932,11)")
@@ -279,7 +279,11 @@ def admin(data, actor, config):
                 (digest(token), node),
             )
             change(db, node, "ticket", actor)
-            return dict(id=node, token=token, instance=(app if op=="register" else row["app"])["instance"])
+            uid = (app if op=="register" else row["app"])["instance"]
+            result = dict(id=node, token=token, instance=uid)
+            if os.getenv("CUBE_INTERNAL_DOMAIN") and toolkit.INSTALLER.is_file():
+                result["config"] = toolkit.config("compute", uid, token)
+            return result
         if op in ("enable", "disable"):
             db.execute("UPDATE enrolled SET join_origin=NULL WHERE id=%s", (node,))
         if op in ("enable", "disable", "maintain", "publish", "unpublish"):
@@ -361,7 +365,7 @@ def verify_claim(row, data):
 def machine(data, ip):
     op = data["op"]
     with storage.connect(named=True) as db:
-        if op == "claim":
+        if op in ("claim", "removed"):
             db.execute("SELECT pg_advisory_xact_lock(71932,11)")
         row = db.execute(
             """SELECT *,expiry>clock_timestamp() valid FROM enrolled WHERE ip=%s
@@ -375,6 +379,18 @@ def machine(data, ip):
         instance = row["app"]["instance"]
         if data.get("instance") not in (None, "", instance):
             raise PermissionError()
+        if op in ("removed","check-remove"):
+            phase = row["phase"]
+            if (phase not in ("disabled","detaching","detached") or data.get("id")!=node
+                    or data.get("instance")!=instance or data.get("host")!=row["public_keys"]["host"]
+                    or not hmac.compare_digest(client, row["client"] or row["restore_client"] or "")):
+                raise PermissionError
+            if op=="removed" and phase=="disabled":
+                db.execute("""UPDATE enrolled SET restore_client=client,restore_host=public_keys->>'host',
+                              client=NULL,ticket=NULL WHERE id=%s""", (node,))
+                phase = "detaching"
+                change(db,node,phase,row["operator"],"已收到本机移除回执")
+            return dict(ok=True,phase=phase,id=node,instance=instance)
         if op == "claim":
             if (
                 row["phase"] != "ticket"
@@ -396,12 +412,27 @@ def machine(data, ip):
                 raise ValueError()
             db.execute(
                 "UPDATE enrolled SET ticket=NULL,client=%s,public_keys=%s,collector=%s WHERE id=%s",
-                (client, Jsonb({k:v for k,v in keys.items() if k!="stream" or "usageGid" in row["app"]}), secrets.token_hex(32) if "usageGid" in row["app"] else None, node),
+                (client, Jsonb(keys), secrets.token_hex(32) if "usageGid" in row["app"] else None, node),
             )
             change(db, node, "claimed", row["operator"])
             return dict(id=node, instance=instance)
         if not row["client"] or not hmac.compare_digest(client, row["client"]):
             raise PermissionError
+        if op == "collectors":
+            if (data.get("id") != node or data.get("instance") != instance
+                    or data.get("host") != row["public_keys"]["host"]):
+                raise PermissionError
+            # Older non-Usage enrollments did not retain the original stream key.
+            # An authenticated existing node may fill it once, never replace it.
+            if "stream_pub" in data:
+                stream = data["stream_pub"]
+                if (not re.fullmatch("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}",stream)
+                        or row["public_keys"].get("stream",stream)!=stream):
+                    raise PermissionError
+                if "stream" not in row["public_keys"] and row["phase"]=="active":
+                    row["public_keys"]["stream"] = stream
+                    db.execute("UPDATE enrolled SET public_keys=%s WHERE id=%s", (Jsonb(row["public_keys"]),node))
+            return dict(id=node,instance=instance,collectors=toolkit.collectors(db,row))
         if op == "identity":
             if (data.get("id") != node or data.get("host") != row["public_keys"]["host"]
                     or row["phase"] not in ("ready","active","disabled","maintenance","update")):

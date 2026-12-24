@@ -193,6 +193,13 @@ server {
  ssl_certificate_key /root/lab/web.key;
 
 
+ location = /cube-toolkit/ {
+    allow @M@; allow @LAN@; deny all;
+    client_max_body_size 8k;
+    proxy_set_header Host $host;
+    proxy_set_header X-Cube-Client-IP $remote_addr;
+    proxy_pass http://unix:/run/cube-policy/admin.sock;
+ }
  location = /join/install.py { alias /usr/local/share/cube-join/install.py; }
  location = /join/package.tgz { alias /usr/local/share/cube-join/package.tgz; }
  location = /join/register {
@@ -255,6 +262,11 @@ sleep 1
 curl -fsS https://$M/-/health/ready/ -o /dev/null
 install -d -m755 /etc/cube-policy /etc/cube-links /usr/local/lib/cube-policy /usr/local/share/cube-sessions /usr/local/share/cube-brand
 test -e /etc/cube-links/node || ssh-keygen -q -N "" -f /etc/cube-links/node -t ed25519
+test -e /etc/cube-links/web || ssh-keygen -q -N "" -f /etc/cube-links/web -t ed25519
+test -s /etc/cube-links/web.pub || ssh-keygen -y -f /etc/cube-links/web >/etc/cube-links/web.pub
+test -e /etc/cube-links/toolkit-web || ssh-keygen -q -N "" -f /etc/cube-links/toolkit-web -t ed25519
+test -s /etc/cube-links/toolkit-web.pub || ssh-keygen -y -f /etc/cube-links/toolkit-web >/etc/cube-links/toolkit-web.pub
+test -s /root/lab/ca.crt
 for file in guard/mail-key guard/slo-console;do test -s "$file" || openssl rand -hex 32 >"$file";done
 install -m644 guard/owner /etc/cube-policy/owner
 install -m644 cube-portal/domains.env /etc/cube-policy/domains.env
@@ -553,7 +565,8 @@ s=s.replace(' location / {',(lab/'id-public.inc').read_text()+'\n location / {')
 servers.append(public('server {'+s.replace(os.environ['IN'],os.environ['OUT'])))
 s='server {'+next(part for part in (root/'internal.conf').read_text().split('server {')[1:]
                   if ' location = /join/install.py' in part)
-s=s[:s.index(' location = /join/install.py')]+' location ^~ /join/ {return 404;}\n'+s[s.index(' access_log off;'):]
+start=min(s.index(' location = /join/install.py'),s.find(' location = /cube-toolkit/') if ' location = /cube-toolkit/' in s else len(s))
+s=s[:start]+' location ^~ /join/ {return 404;}\n location ^~ /cube-toolkit/ {return 404;}\n'+s[s.index(' access_log off;'):]
 servers.append(public(s.replace(os.environ['IN'],os.environ['OUT'])))
 import json
 for folder in lab.glob('*/access.json'):
@@ -737,12 +750,20 @@ source ./site
 python3 cube-sso/bootstrap/web_listeners.py "$M" --id "$ID" --portal "$PORTAL" --app ai --app usage --app ov
 ```
 
-仅在用户终端将 ID、门户和各业务域名解析到相应机器的虚拟 IP。保留服务器间管理域名的内网解析。用相同域名分别经两张网卡登录和退出，核对虚拟网入口拒绝 /join/、/cube-node/、/cube-module/、/edge-end 和 /internal/，管理内网采集与登记仍可用。换 IP 后核对各站点中显式 listen 和 cube_lan_address 都指向新地址。手工生成公网配置时禁止复制 cube-web.inc 到 Tunnel 站点。
+仅在用户终端将 ID、门户和各业务域名解析到相应机器的虚拟 IP。保留服务器间管理域名的内网解析。用相同域名分别经两张网卡登录和退出，核对虚拟网入口拒绝 /join/、/cube-toolkit/、/cube-node/、/cube-module/、/edge-end 和 /internal/，管理内网采集与登记仍可用。换 IP 后核对各站点中显式 listen 和 cube_lan_address 都指向新地址。手工生成公网配置时禁止复制 cube-web.inc 到 Tunnel 站点。
 
-## 异机 Usage 的采集凭据与来源地址
+## 手动接入异机 Usage 的采集凭据与来源地址
 
 首次使用前，在每台 Usage 主机 W 上按前文安装受限 Web 信任通道，并更新同版的 `edge/site_keys.py` 和 Usage 的 `cluster/scripts/node_lifecycle.py`。管理机 M 安装对应版本的 `policy/node_change.py`、`policy/web_trust.py` 及 `management/node_addresses.py`，在 web_trust 中登记每个异机台账实例，核对 W 的 SSH 主机密钥。仅安装 Web 接收端不足以更新 W 的转发账号。保持所有登记的台账可达。
 
 - 在门户对计算节点进入维护后轮换通信及采集凭据。M 按台账实例和节点 UUID 核对各站点的采集清单。一个节点只有一条采集写入通道，重复配置会使预检失败。展示或授权范围不能证明节点实际向哪个站点写入。
 - 计算节点换 IP 时，按地址维护流程更新解析。M 校验原 SSH 主机密钥，再更新本机授权和 W 上相应转发账号的 `from=` 与节点清单。检查 `journalctl -u cube-addresses`、新来源连接和最新台账采样。
 - 轮换失败后保留 M 的 `/root/lab/rotate-cN.json` 和 W 的 `cN/secrets/writer-change.json`。恢复连接后在门户重试，先回退未提交操作。已提交但清理回执缺失时，后台会继续确认。地址更新失败时，先确认各节点与 W 均可达，再重试 `cube-addresses.service` 并复核来源。不要手动清除未完成的事务文件。
+
+
+## Toolkit 接入与升级
+
+1. 旧管理机先备份数据库和站点配置，确认接入与证书任务已结束。使用原配置重新渲染，按 UUID 升级步骤依次重跑 `database/enroll.sql`、`database/instances.sql`。按首次安装步骤检查 `/etc/cube-links/toolkit-web.pub`（手动接入继续使用 `web.pub`）、`/root/lab/ca.crt`，不要替换已有密钥。同步安装全部 policy Python 文件、控制台静态资源与 `cube-policy.service`，执行 `systemctl daemon-reload && systemctl restart cube-policy`。
+2. 只在内网 Portal 域名的 HTTPS server 中加入上文 `/cube-toolkit/`，将 M 和 LAN 替换成实际地址，额外 Web 主机逐一放行真实来源 IP，保留最后的 deny all。同步维护 internal.template、guard/internal.conf 和 /etc/nginx/conf.d/internal.conf，执行 `nginx -t && systemctl reload nginx`。计算节点仍走 /join/，先安装 Compute 接入包，确保 cube-policy 可读 `/usr/local/share/cube-join/install.py`。
+3. 超级管理员登记实例，再下载 config.yaml。配置含 20 分钟有效的一次性令牌和管理公钥证书，按凭据保管。复制到该实例专属 Toolkit 目录，核对 UUID 和 TLS 路径，再执行 `bin/up`。多台 Web 和 Compute 共用一个接入名额。若安装失败，在原目录排障后重试。令牌一经领取立即作废，响应丢失且未保存回执时须先在门户取消，重新下载。Web 管理通道只在核对目标机 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 输出并确认启用后生效，按实例固定主机公钥。手动接入仍可查看 JSON 并按上文手册配置 SSH 信任。
+4. 正常卸载先停用并等策略生效，在本机运行 `bin/remove`。回执解除关联，保留数据，恢复时使用原目录与同一 UUID 的新配置。强制解除与取消只能撤销 IAM 侧关联，不能替代目标机清理。永久注销或归档后 UUID 不可复用。Usage 首次接入为所选已启用或维护中的节点创建采集配置。新增节点、调整范围或变更节点地址后，先在每个受影响的 Usage 目录执行 `bin/up`，查看门户采集配置是否已同步，再在相关计算节点执行 `bin/collect`。移除来源时同样需要两步同步以关闭旧连接。卸载 Usage 后在计算节点重新执行 `bin/collect`。配置回执只说明接入配置已写入，须在台账核对最新采样时间。

@@ -49,6 +49,7 @@ class NodeUUID(unittest.TestCase):
         ])
         self.site["phase"]="active"
         db = Mock()
+        db.execute.return_value.__iter__ = lambda _:iter(())
         db.execute.return_value.fetchone.return_value = {"payload": json.dumps(cfg)}
         with patch.dict(sys.modules, enroll=self.module), patch.object(sys, "path", sys.path.copy()):
             import provision
@@ -70,7 +71,7 @@ class NodeUUID(unittest.TestCase):
         config.read_text.return_value = json.dumps({a["id"]: ["w.example.org", 22] for a in (first, second)})
         db = Mock()
         db.execute.return_value.fetchone.return_value = {"payload":json.dumps({"modules":[first,second]})}
-        with patch.object(web_trust, "CONFIG", config), patch.object(web_trust, "site_call") as send:
+        with patch.object(web_trust, "admissions", return_value={}), patch.object(web_trust, "CONFIG", config), patch.object(web_trust, "site_call") as send:
             send.side_effect = lambda app, req, **kw: dict(nonce=req["nonce"], bound=app["id"]==first["id"])
             self.assertEqual(web_trust.remote_writer(db,node,False)["id"], first["id"])
             with self.assertRaisesRegex(ValueError, "multiple Usage"):
