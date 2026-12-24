@@ -1,8 +1,8 @@
 [Unit]
-Description=Retry committed Overleaf session cleanup
-After=docker.service
+Description=Resolve pending Cube identity changes
 [Service]
 Type=oneshot
+LoadCredential=modules:/etc/cube-policy/module-key
 ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-links/bridge.py --retry
 StateDirectory=cube-links
 StateDirectoryMode=0711

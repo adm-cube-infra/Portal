@@ -8,6 +8,17 @@
 
 [Cube SSO](https://github.com/adm-cube-infra/SSO) 负责登录认证，Portal 决定账号可以访问哪些资源。[应用目录](policy/applications.json) 定义初始入口，新增计算节点可在门户登记并通过 [Cube Compute](https://github.com/adm-cube-infra/Compute) 接入。
 
+## 按实例管理身份和数据
+
+| 管理任务 | 操作与影响 |
+| --- | --- |
+| 接入站点 | 在应用管理中登记实例，领取该实例配置。AI 和 Overleaf 部署[站点关联服务](edge/binding-site/)，Usage 由 Web 服务提供关联接口 |
+| 迁移账号 | IAM 超级管理员选择成员及目标实例，预览后确认。SSH 账号、站点账号和台账记录分别关联。名单变化时刷新后重新核对 |
+| 管理 Usage 范围 | 选择指定节点或纳入全部现有及后续计算节点。缩小范围前核对需要清除的授权规则及记录共享 |
+| 核验撤权 | 查看各目标的策略回执。已经下发的站点授权由本地副本执行，仍在等待回执的变更需要继续核对 |
+
+已有部署请先阅读[升级说明](Deploy.md#升级实例关联与台账管理范围)，保留实例标识和密钥材料。
+
 ## 组件概览
 
 个人中心与 IAM 管理控制台，负责账号、角色、应用授权、会话管理和策略下发。
@@ -59,6 +70,6 @@ Portal 和 SSO 部署在管理节点上。初始化目录只包含管理节点�
 
 部署前请替换示例地址、域名和节点配置，单独提供密钥、证书与环境变量。跨服务安装脚本和现场运维资料由部署环境单独管理。
 
-相关组件包括 [Usage](https://github.com/adm-cube-infra/Usage)、[SSO](https://github.com/adm-cube-infra/SSO)、[Compute](https://github.com/adm-cube-infra/Compute)。
+相关组件包括 [Usage](https://github.com/adm-cube-infra/Usage/tree/cube-main)、[SSO](https://github.com/adm-cube-infra/SSO)、[Compute](https://github.com/adm-cube-infra/Compute)。
 
 [Cube BMC](https://github.com/adm-cube-infra/BMC) 支持单独登记带外管理设备、生成 RADIUS 配置和按设备授予管理员权限。

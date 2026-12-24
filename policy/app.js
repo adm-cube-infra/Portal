@@ -994,7 +994,7 @@ async function monitor() {
     if (pending) refreshAfterSync = true;
     // A protected group may change during delivery, after save returned its snapshot.
     // Only replace a clean editor, and keep the gate closed until it is current.
-    if (!pending && refreshAfterSync && edit && !dirty() && !accountDialog.open) {
+    if (!pending && refreshAfterSync && !dirty() && !accountDialog.open) {
       const fresh = await request("state");
       if (token !== pollId) return;
       if (!dirty() && !accountDialog.open) {
@@ -1112,6 +1112,10 @@ async function nodes(data={op:"list"}) {
   nodeBusy=true;
   $("#nodes-register").inert=$("#node-cards").inert=true;
   try{
+    if(["ticket","register","cancel"].includes(data.op)){
+      $("#join-code").hidden=true;
+      $("#join-token").value="";
+    }
     const out=await request("nodes",data);
     if(out.token){
       $("#join-code").hidden=false;
@@ -1160,7 +1164,7 @@ $("#node-cards").onclick=e=>{
   const dialog = $("#module-dialog"), list=$("#module-list"), form=$("#module-add");
   const types={ai:"Cube AI",overleaf:"Overleaf",usage:"Cube Usage",oidc:"OIDC",bmc:"BMC"};
   const labels={ready:"待启用",active:"已启用",maintenance:"维护中",disabled:"已停用"};
-  const actions={enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"移除",credentials:"接入配置"};
+  const actions={scope:"管理范围",enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"移除",credentials:"接入配置"};
   let catalog, writing=false, timer, pendingDevice, secretTimer;
   const radius=$("#radius-config"), key=$("#radius-secret");
   function conceal(){
@@ -1221,7 +1225,7 @@ $("#node-cards").onclick=e=>{
       form.querySelector("button").disabled=pending;
       list.innerHTML=catalog.items.map(item=>{
         const opts={ready:["enable","remove"],active:["maintain","disable"],maintenance:["enable","disable"],disabled:["enable","remove"]}[item.phase];
-        return '<section><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p><small>'+esc(item.instance)+'</small><div class="module-buttons">'+[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename",...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
+        return '<section><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p><small>'+esc(item.instance)+'</small><div class="module-buttons">'+[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename",...(item.kind==="usage"&&["ready","active"].includes(item.phase)?["scope"]:[]),...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
       }).join("") || '<p>尚未接入业务应用</p>';
       if(pending)timer=setTimeout(render,1600);
       else if(pendingDevice){
@@ -1239,7 +1243,18 @@ $("#node-cards").onclick=e=>{
     $("#module-config").textContent="";
     notice("正在提交…");
     try{
-      const result=await request("modules",{...data,revision:catalog.revision},AbortSignal.timeout(50000));
+      const payload={...data,revision:catalog.revision};
+      if(data.op==="scope"){
+        const {impact:i,ticket}=await request("modules",{...payload,preview:true});
+        const info=["管理范围 · "+(i.allSources?"全部计算节点（含后续接入）":"手动选择"),
+          "新增："+(i.added.join("、")||"无"),"移除："+(i.removed.join("、")||"无"),
+          "清除直接规则："+(i.users.join("、")||"无"),"清除角色规则："+(i.roles.join("、")||"无"),
+          "清除默认允许及强制规则："+(i.defaults.length+i.force.length)+" 项"];
+        if(i.removed.length)info.push("移除节点将停止 Cube 账号的个人记录共享，保留历史归属。重新加入需重新授权。");
+        if(!dialog.open || !confirm(info.join("\n"))){notice("已取消");return}
+        payload.ticket=ticket;
+      }
+      const result=await request("modules",payload,AbortSignal.timeout(50000));
       if(data.op==="credentials"){
         if(!dialog.open)return;
         if(result.ip && result.secret){
@@ -1265,20 +1280,42 @@ $("#node-cards").onclick=e=>{
     const btn=e.target.closest("[data-act]");if(!btn)return;
     const {instance,act:op}=btn.dataset;
     const item=catalog.items.find(x=>x.instance===instance);
-    if(op==="rename"){
+    if(op==="scope"){
+      const editor=document.createElement("form");
+      editor.innerHTML='<strong>'+esc(item.title)+' · 管理范围</strong>'+sourceFields(item)+
+        '<div class="bar"><button>预览变更</button><button type="reset">取消</button></div>';
+      list.querySelector("form")?.remove();
+      btn.closest("section").append(editor);
+      editor.onreset=()=>editor.remove();
+      editor.onsubmit=event=>{event.preventDefault();write({op,instance,...selection(editor)})};
+    }else if(op==="rename"){
       const title=prompt("应用名称",item.title);
       if(title)await write({op,instance,title});
     }else if(op==="credentials"||confirm(actions[op]+"「"+item.title+"」？"))await write({op,instance});
   };
+  function sourceFields(item={}){
+    return '<label><input type="checkbox" name="allSources" '+(item.allSources?"checked":"")+'> 全部计算节点（含后续接入）</label>'+
+      state.apps.filter(x=>x.host&&x.id!=="m"&&!x.retired).map(x=>'<label><input type="checkbox" name="sources" value="'+esc(x.id)+'" '+(item.sources?.includes(x.id)?"checked ":"")+(item.allSources?"disabled":"")+'> '+esc(x.title)+'</label>').join("");
+  }
+  dialog.addEventListener("change",e=>{
+    if(e.target.name==="allSources")e.target.form.querySelectorAll('[name="sources"]').forEach(x=>x.disabled=e.target.checked);
+  });
+  function selection(f){
+    const data=new FormData(f);
+    return {allSources:data.has("allSources"),sources:data.has("allSources")?[]:data.getAll("sources")};
+  }
   form.onsubmit=e=>{
     e.preventDefault();
     const data=new FormData(form);
-    write({op:"register",...Object.fromEntries(data),sources:data.getAll("sources")});
+    write({op:"register",...Object.fromEntries(data),...selection(form)});
   };
   $("#module-open").onclick=()=>{
     if(!discard())return;
-    $("#module-sources").innerHTML=state.apps.filter(x=>x.host&&x.id!=="m"&&!x.retired).map(x=>'<label><input type="checkbox" name="sources" value="'+esc(x.id)+'"> '+esc(x.title)+'</label>').join("");
+    $("#module-sources").innerHTML=sourceFields();
     form.querySelector("button").disabled=true;
+    // Discard actions from the previous catalog before fetching its current revision.
+    catalog=null;
+    list.replaceChildren();
     dialog.showModal();fields();render();
   };
   $("#module-close").onclick=()=>dialog.close();

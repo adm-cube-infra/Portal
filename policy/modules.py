@@ -135,15 +135,47 @@ def descriptor(data, nodes):
         if urlsplit(row["receiver"]).path != "/cube-module/snapshot":
             raise ValueError("接收路径必须为 /cube-module/snapshot")
     if kind == "usage":
-        sources = data.get("sources", [])
-        if (
-            not isinstance(sources, list)
-            or set(sources) - set(nodes)
-            or len(sources) != len(set(sources))
-        ):
-            raise ValueError("台账节点无效")
-        row["sources"] = sorted(sources)
+        set_sources(row, data, nodes)
     return row
+
+
+def set_sources(item, data, nodes):
+    selected = data.get("sources", [])
+    auto = data.get("allSources", False)
+    if (type(auto) is not bool or not isinstance(selected, list)
+            or any(not isinstance(k, str) or k not in nodes or nodes[k].get("retired") for k in selected)
+            or len(selected) != len(set(selected)) or (auto and selected)):
+        raise ValueError("台账节点无效")
+    item.update(sources=sorted(selected), allSources=auto)
+
+
+def change_scope(item, data, cfg, nodes):
+    if item["kind"] != "usage" or item["phase"] not in ("ready", "active"):
+        raise ValueError("请先启用台账或完成维护")
+    available = {k for k, v in nodes.items() if not v.get("retired")}
+    before = set(nodes) if item.get("allSources") else set(item["sources"])
+    old_auto = item.get("allSources", False)
+    set_sources(item, data, nodes)
+    after = set(nodes) if item["allSources"] else set(item["sources"])
+    if before == after and old_auto == item["allSources"]:
+        raise ValueError("管理范围没有变化")
+    removed = before - after
+    keys = {item["id"] + "_admin_" + k for k in removed}
+    impact = dict(added=sorted((after-before) & available), removed=sorted(removed),
+                  users=[], roles=[], defaults=[], force=[], allSources=item["allSources"])
+    for group in ("users", "roles"):
+        for name, record in cfg[group].items():
+            rules = record.get("rules", {})
+            if keys & rules.keys():
+                impact[group].append(record.get("name") or name)
+                for key in keys:
+                    rules.pop(key, None)
+    for group in ("defaults", "force"):
+        for key in sorted(keys):
+            if key in cfg[group] and (group == "force" or cfg[group][key]):
+                impact[group].append(key)
+            cfg[group].pop(key, None)
+    return impact
 
 
 def secret(app, purpose):
@@ -188,6 +220,7 @@ def credentials(app):
         )
     if app.get("kind") == "usage":
         r["summary_token"] = secret(app, "summary")
+    if app.get("kind") in ("ai", "overleaf", "usage"):
         r["binding_token"] = secret(app, "bindings")
     if app.get("receiver"):
         r["receiver"] = dict(
@@ -214,7 +247,9 @@ def plan(current, data, engine):
         item = next((a for a in rows if a["instance"] == data.get("instance")), None)
         if not item or item["phase"] == "removed":
             raise ValueError("应用已移除或不存在")
-        if op == "rename":
+        if op == "scope":
+            impact = change_scope(item, data, new, engine.COMPUTE)
+        elif op == "rename":
             item["title"] = title(data.get("title"))
         elif op in TRANSITIONS[item["phase"]]:
             if item["phase"] == "active" and op in ("disable", "maintain"):
@@ -233,7 +268,7 @@ def plan(current, data, engine):
     if any(item["title"].casefold() == a["title"].casefold() for a in engine.BASE):
         raise ValueError("与现有应用重名")
     catalog = engine.build_catalog(rows)
-    new["defaults"] = {**catalog["DEFAULTS"], **current["defaults"]}
+    new["defaults"] = {**catalog["DEFAULTS"], **new["defaults"]}
     new["modes"] = {**catalog["DEFAULT_MODES"], **current["modes"]}
     new["revision"] += 1
     new["scope"] = ["*"]
@@ -243,6 +278,8 @@ def plan(current, data, engine):
         "instance": item["instance"],
         "revision": new["revision"],
     }
+    if op == "scope":
+        new["module_event"]["impact"] = impact
     return new, item
 
 
@@ -268,6 +305,23 @@ def preflight(app):
         raise ValueError("策略接收端不可用，请检查地址与 TLS 配置") from exc
     finally:
         conn.close()
+
+
+    if app["kind"] in ("usage", "ai", "overleaf"):
+        target = urlsplit(app["origin"])
+        conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=5)
+        try:
+            conn.request("POST", "/internal/cube-bindings",
+                         body=json.dumps(dict(client=app["id"], op="probe")),
+                         headers={"Authorization": "Bearer " + secret(app, "bindings"),
+                                  "Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status != 200 or json.loads(response.read(256)) != {"client": app["id"]}:
+                raise ValueError("请检查该实例的身份关联服务与凭据")
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            raise ValueError("无法验证应用关联服务") from exc
+        finally:
+            conn.close()
 
 
 def manage(data, current, actor, commit):
@@ -296,6 +350,14 @@ def manage(data, current, actor, commit):
     if rollout.watermark() != current["revision"]:
         raise ValueError("请等待上一版策略生效")
     new, item = plan(current, data, engine)
+    if data["op"] == "scope":
+        impact = new["module_event"]["impact"]
+        body = json.dumps([actor, item, current["revision"], impact], sort_keys=True).encode()
+        ticket = hmac.digest(secret(item, "scope").encode(), body, "sha256").hex()
+        if data.get("preview") is True:
+            return dict(impact=impact, ticket=ticket)
+        if not hmac.compare_digest(str(data.get("ticket", "")).encode(), ticket.encode()):
+            raise ValueError("请重新预览管理范围")
     if item.get("radiusIp") and data["op"] in ("register", "enable"):
         radius_site()
         radius_secret(item)

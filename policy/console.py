@@ -394,7 +394,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(
                     200, personal.handle(route, data, actor, get, e.read())
                 )
-            if route in {"profile", "usage", "add-key", "revoke-key", "close-session"}:
+            if route in {"profile", "usage", "linked-account", "add-key", "revoke-key", "close-session"}:
                 with lifecycle.key_lock if route == "add-key" else nullcontext():
                     result = personal.handle(route, data, actor, get, e.read())
                 return self.reply(200, result)

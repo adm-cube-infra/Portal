@@ -200,23 +200,25 @@ def handle(route, data, actor, get, config):
         )
     ):
         raise PermissionError
-    if route == "usage":
+    if route in ("usage", "linked-account"):
         import modules
         from urllib.parse import urlsplit
 
         key = data.get("instance")
         app = e.WEB.get(key) if isinstance(key, str) else None
-        if not (own and app and app.get("kind") == "usage"
+        linked = route == "linked-account"
+        kinds = ("ai", "overleaf") if linked else ("usage",)
+        if not (own and app and app.get("kind") in kinds
                 and app.get("phase") == "active" and rights.get(key, {}).get("value")):
             raise PermissionError
         target = urlsplit(app["origin"])
         conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=10)
         try:
-            token = modules.secret(app, "summary")
+            token = modules.secret(app, "bindings" if linked else "summary")
             conn.request(
                 "POST",
-                "/internal/personal-usage",
-                json.dumps(dict(subject=subject)),
+                "/internal/cube-bindings" if linked else "/internal/personal-usage",
+                json.dumps(dict(op="lookup", client=key, uid=subject) if linked else dict(subject=subject)),
                 {
                     "Authorization": "Bearer " + token,
                     "Content-Type": "application/json",
@@ -352,6 +354,11 @@ def handle(route, data, actor, get, config):
                 for k, v in e.display_rights(rights).items()
                 if (k in e.ACCESS and v["value"]) or (hosts and k in e.SAFETY)
             ]
+            response["linkedApps"] = [
+                dict(id=k, title=a["title"]) for k, a in e.WEB.items()
+                if a.get("kind") in ("ai", "overleaf") and a.get("phase") == "active"
+                and rights.get(k, {}).get("value")
+            ]
             response["ledgers"] = [
                 dict(id=k, title=a["title"]) for k, a in e.WEB.items()
                 if a.get("kind") == "usage" and a.get("phase") == "active"
@@ -370,11 +377,6 @@ def handle(route, data, actor, get, config):
                 )
                 if 0 <= time.time() - snapshot["at"] < 180:
                     response["updated"] = snapshot["at"]
-                    response["accounts"] = {
-                        k: v
-                        for k, v in snapshot["accounts"].get(subject, {}).items()
-                        if k in e.WEB and rights[k]["value"]
-                    }
                     response["events"] = snapshot["events"].get(str(u["pk"]), [])
             except (OSError, ValueError):
                 pass

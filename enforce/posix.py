@@ -126,8 +126,9 @@ tmp.write_text(
             run=run,
             instances=[
                 {
-                    k: a[k]
-                    for k in ("id", "instance", "kind", "receiver", "phase", "origin")
+                    **{k: a[k] for k in ("id", "instance", "kind", "receiver", "phase", "origin")},
+                    "sources": sorted(n for n in engine.USAGE_SCOPES.get(a["id"], {})
+                                      if not engine.COMPUTE[n].get("retired"))
                 }
                 for a in cfg_policy.get("modules", [])
                 if engine.needs_delivery(a,cfg_policy["revision"])

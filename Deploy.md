@@ -244,7 +244,7 @@ chmod 640 /etc/cube-policy/approved.json
 cd /usr/local/lib/cube-policy
 runuser -u cube-policy -- python3 -c 'import sys,storage,engine;storage.scalar("INSERT INTO revisions VALUES(1,%s) ON CONFLICT DO NOTHING RETURNING revision",(sys.stdin.read(),)) if not storage.scalar("SELECT count(*) FROM revisions") else None;print(engine.read()["revision"])' </root/lab/initial.json
 systemctl daemon-reload
-systemctl enable --now cube-policy.service
+systemctl enable --now cube-policy.service cube-links-cleanup.timer
 systemctl start cube-roles.service
 systemctl enable --now cube-roles.timer
 set -euo pipefail
@@ -511,7 +511,7 @@ for folder in lab.glob('*/access.json'):
     s=(root/(app+'.conf')).read_text()
     s=s.replace(d['CUBE_INTERNAL_HOST'],d['CUBE_EXTERNAL_HOST'])
     s=s.replace('include /etc/nginx/'+app+'-module.inc;','location ^~ /cube-module/ {return 404;}')
-    if 'usage' in d['receiver']['clients']:
+    if set(d['receiver']['clients']) & {'ai', 'overleaf', 'usage'}:
         s=s.replace('include /etc/nginx/'+app+'-extra.inc;','location ^~ /internal/ {return 404;}')
     if 'overleaf' in d['receiver']['clients']:
         s=s.replace(' location / {',' location ^~ /cube/ {return 404;}\n location / {')
@@ -528,3 +528,11 @@ nginx -t && systemctl reload nginx
 ## 可选模块 · BMC
 
 在管理节点执行 [Cube BMC 部署指南](https://github.com/adm-cube-infra/BMC/blob/main/Deploy.md)，然后由超级管理员在「应用管理 → BMC 接入」逐台填写 IPv4、生成独立 RADIUS 配置、在设备端保存并回到门户确认启用。首台登记时启动监听，最后一台移除后停止。每台单独授权，不依赖计算节点。撤权影响新登录，已有会话由设备管理。
+
+## 升级实例关联与台账管理范围
+
+备份门户 PostgreSQL、业务库及配置，等待在途变更结束。保留实例 UUID、模块主密钥和原站点目录。在维护窗口更新管理端、各站点的 `edge/replica.py` 和业务端组件，再恢复推送。按各站点指南重新导出接入配置并核对 `binding_token`。AI 与 Overleaf 在站点本机构建 `edge/binding-site`。默认 Debian 源不可达时，可为构建命令增加 `--build-arg DEBIAN_MIRROR=mirrors.bfsu.edu.cn`。Usage 先执行增量数据库迁移。内网 nginx 仅允许管理机访问 `/internal/cube-bindings`，外网明确返回 404。
+
+替换身份关联 socket 服务与清理单元，执行 `systemctl daemon-reload`、`systemctl enable --now cube-links-cleanup.timer`。重启已更新的策略、推送及站点接收服务。验收时先检查每站启用探测，再用非管理员隔离账号逐站预览、关联、冻结和恢复。检查其他站点不受影响。超时查门户审计与 `journalctl -u cube-links-cleanup.service`，等待结果确认，禁止直接清空等待记录。
+
+在应用管理里编辑待启用或已启用 Usage 的管理范围。手动选择可留空，全部模式包括以后接入的计算节点。移除会清除本实例对应的单节点规则并终止 Cube 记录共享，保留历史归属。已有全局管理权限覆盖新范围。查看变更预览，确认后核对策略生效，再测试重新加入。采集器需要另外部署。

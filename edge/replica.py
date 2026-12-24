@@ -39,7 +39,7 @@ def post(url, token, data, headers=None, ca=None):
             headers={"Authorization": "Bearer " + token, **(headers or {})},
         )
         r = c.getresponse()
-        return r.status, r.read(512)
+        return r.status, r.read(16384)
     finally:
         c.close()
 
@@ -154,6 +154,7 @@ class Local(Response):
         if app == "ai" and admin and grants.get("ai_root"):
             headers["X-Cube-AI-Role"] = "root"
         if app == "usage":
+            headers["X-Cube-Usage-Scope"] = ",".join(s.get("sources", []))
             headers["X-Cube-Usage-Nodes"] = ",".join(
                 k[12:]
                 for k, v in grants.items()
@@ -316,6 +317,8 @@ def instance_snapshot(app, grants, sessions, report=None):
         serial=time.time_ns(),
         sessions={sid: r for sid, r in sessions.items() if web.get(r[0], {}).get(kind)},
     )
+    if kind == "usage":
+        payload["sources"] = app.get("sources", [])
     if report and kind == "usage":
         payload["report"] = report
     return payload
@@ -331,6 +334,13 @@ def deliver_instance(item, grants, sessions, master):
 
     payload = instance_snapshot(item, grants, sessions)
     raw = json.dumps(payload, separators=(",", ":")).encode()
+    if item["kind"] == "usage":
+        scope = dict(client=item["id"], op="scope", sources=payload["sources"],
+                     revision=payload["revision"], run=payload["run"])
+        code, ack = post(item["origin"] + "/internal/cube-bindings", derive("bindings"),
+                         json.dumps(scope).encode(), {"Content-Type": "application/json"})
+        if code != 200 or json.loads(ack) != scope:
+            raise ValueError("Usage scope receipt")
     status, digest = post(item["receiver"], derive("push"), raw)
     if status != 200 or not hmac.compare_digest(
         digest, hashlib.sha256(raw).hexdigest().encode()

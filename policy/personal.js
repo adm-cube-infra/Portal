@@ -96,10 +96,6 @@ async function loadProfile(subject, notice = "") {
         '<section data-page="' + key + '">' + title(head) + body + "</section>"
       );
     };
-    const permitted = (k) =>
-      own &&
-      (!d.visibleApps || d.visibleApps.includes(k)) &&
-      d.rights.some((x) => x.title.startsWith(k + " · "));
     let html =
       '<div class="bar"><strong>' +
       esc(own ? (state.iam ? "个人中心" : state.personal[0]?.title || "节点") : d.username + " · 凭据管理") +
@@ -129,15 +125,8 @@ async function loadProfile(subject, notice = "") {
           .join(""),
       );
       let accounts = "";
-      for (const [k, t] of [
-        ["ai", "Cube AI"],
-        ["overleaf", "Leaf · Overleaf"],
-      ])
-        if (permitted(t))
-          accounts += rec(
-            t,
-            d.accounts?.[k] || (d.updated ? "尚未关联" : "暂时无法核对"),
-          );
+      for (const app of d.linkedApps || [])
+        accounts += '<div id="linked-' + esc(app.id) + '">正在核对关联身份…</div>';
       for (const ledger of d.ledgers || [])
         accounts += '<div id="usage-mini-' + esc(ledger.id) + '">正在加载本人用量…</div>';
       if (accounts) html += block("关联账号与用量", accounts);
@@ -314,6 +303,12 @@ async function loadProfile(subject, notice = "") {
         alert(e.message);
       }
     };
+    if (own) for (const app of d.linkedApps || []) {
+      const row = document.getElementById("linked-" + app.id);
+      if (row) request("linked-account", {instance: app.id})
+        .then(r => row.innerHTML = rec(app.title, r.login || "尚未关联"))
+        .catch(() => row.innerHTML = rec(app.title, "暂时无法核对"));
+    }
     if (own) await Promise.all((d.ledgers || []).map(async ledger => {
       const mini = document.getElementById("usage-mini-" + ledger.id);
       if (!mini) return;

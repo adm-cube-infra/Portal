@@ -50,6 +50,9 @@ def build_catalog(instances):
         if "host" not in a and not a.get("reserved") and k != "iam"
     }
     BINDINGS = {k: a["title"] for k, a in WEB.items() if a.get("binding")}
+    for key, site in WEB.items():
+        if site.get("kind") in ("ai", "overleaf") and site.get("instance") and site["phase"] == "active":
+            BINDINGS[key] = site["title"] + " · 账号"
     USAGE_BINDINGS = {}
     CALLBACKS = {k: a["notifyUnit"] for k, a in WEB.items() if a.get("notifyUnit")}
     if (
@@ -207,7 +210,7 @@ def build_catalog(instances):
         for node, host in COMPUTE.items():
             if uid == "usage" and "usageGid" in host:
                 gid = host["usageGid"]
-            elif node in usage.get("sources", []):
+            elif usage.get("allSources") or node in usage.get("sources", []):
                 gid = None
             else:
                 continue

@@ -245,6 +245,80 @@ class Instances(unittest.TestCase):
         )
         self.assertEqual(e.USAGE_SCOPES[a["id"]]["c1"], a["id"] + "_admin_c1")
 
+    def test_instance_links(self):
+        for kind in ("ai", "overleaf"):
+            for index in range(2):
+                app = self.new(kind, kind+str(index))
+                self.assertNotIn(app["id"], e.BINDINGS)
+                self.change("enable", instance=app["instance"])
+                self.assertIn(app["id"], e.BINDINGS)
+                self.change("disable", instance=app["instance"])
+                self.assertNotIn(app["id"], e.BINDINGS)
+
+    def test_scope_and_future_nodes(self):
+        from unittest.mock import patch
+        import rollout
+
+        a = self.new("usage", "early")
+        self.change("scope", instance=a["instance"], allSources=True)
+        self.change("enable", instance=a["instance"])
+        b = self.new("usage", "other")
+        e.BASE = e.BASE + [dict(id="c1", host="192.0.2.11", watch="1", gid=32050,
+                                dns="one", title="One", registered=True)]
+        e._loaded = None
+        e.load_instances(self.cfg)
+        self.assertFalse(e.USAGE_SCOPES[b["id"]])
+        self.assertIn(f"records-{a['id']}-c1", e.BINDINGS)
+        key = e.USAGE_SCOPES[a["id"]]["c1"]
+        self.cfg["defaults"][key] = True
+        self.cfg["force"][key] = False
+        self.cfg["roles"]["lab"] = dict(name="Lab", rules={key: True}, roles=[])
+        self.cfg["users"]["test"] = dict(rules={key: False, "ssh_c1": True}, roles=["lab"])
+        args = dict(op="scope", instance=a["instance"], sources=[], revision=self.cfg["revision"])
+        with patch.object(rollout, "watermark", return_value=args["revision"]), patch.object(
+            modules, "secret", return_value="x"*64
+        ):
+            preview = modules.manage(dict(args, preview=True), self.cfg, "alice", None)
+            self.assertEqual(preview["impact"]["roles"], ["Lab"])
+            self.assertTrue(self.cfg["defaults"][key])
+            for invalid in ({}, {"ticket":"wrong"}, {"revision":0}, {"sources":["m"]}):
+                with self.assertRaises(ValueError):
+                    modules.manage({**args, **invalid}, self.cfg, "alice", None)
+            with self.assertRaises(ValueError):
+                modules.manage(dict(args, ticket=preview["ticket"]), self.cfg, "bob", None)
+            saved = []
+            modules.manage(dict(args, ticket=preview["ticket"]), self.cfg, "alice",
+                           lambda new, actor: saved.append(new))
+        self.cfg = saved[0]
+        e.load_instances(self.cfg)
+        self.assertNotIn(key, e.KEYS)
+        self.assertNotIn(key, self.cfg["defaults"])
+        self.assertNotIn(key, self.cfg["force"])
+        self.assertEqual(self.cfg["users"]["test"]["rules"], {"ssh_c1": True})
+        self.assertFalse(self.cfg["roles"]["lab"]["rules"])
+        self.change("scope", instance=a["instance"], sources=["c1"])
+        self.assertFalse(self.cfg["defaults"][key])
+        self.assertEqual(self.cfg["modules"][0]["id"], a["id"])
+
+    def test_random_scope(self):
+        rng = random.Random(5362)
+        e.BASE = e.BASE + [dict(id=f"c{i}", host=f"192.0.2.{i}", watch=str(i),
+             gid=32000+50*i, dns=f"node{i}", title=f"Node {i}") for i in range(1, 9)]
+        apps = [self.new("usage", name) for name in ("north", "south")]
+        for app in apps:
+            self.change("enable", instance=app["instance"])
+        scopes = {a["id"]: set() for a in apps}
+        for _ in range(1000):
+            app = rng.choice(apps)
+            selected = {n for n in e.COMPUTE if rng.randrange(2)}
+            if selected != scopes[app["id"]]:
+                self.change("scope", instance=app["instance"], sources=sorted(selected))
+                scopes[app["id"]] = selected
+            for uid, expected in scopes.items():
+                self.assertEqual(set(e.USAGE_SCOPES[uid]), expected)
+                for n in e.COMPUTE:
+                    self.assertEqual(f"records-{uid}-{n}" in e.BINDINGS, n in expected)
+
     def test_preflight_rejects_other_instance(self):
         from unittest.mock import patch
 

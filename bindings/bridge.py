@@ -1,15 +1,13 @@
 """One request on a systemd private socket. Destinations come from the active catalog."""
 
-import bcrypt, hashlib, hmac, json, os, secrets, sqlite3, subprocess, sys, time, uuid
+import bcrypt, hashlib, hmac, json, secrets, subprocess, sys, time, uuid
 from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib/cube-policy")
 import engine as catalog
 import storage
 
-HERE = Path(__file__).resolve().parent
 ROOT = Path("/var/lib/cube-links")
-DB = "/root/lab/ai/data/one-api.db"
 
 
 def run(cmd, payload):
@@ -21,176 +19,24 @@ def run(cmd, payload):
     return json.loads(p.stdout)
 
 
-def ai(d):
-    with sqlite3.connect("file:" + DB + "?mode=rw", uri=True, timeout=4) as db:
-        db.execute("BEGIN IMMEDIATE")
-        users = db.execute("""SELECT id,username,oidc_id,role,status,auth_version FROM users
-            WHERE deleted_at IS NULL ORDER BY id""").fetchall()
-        rows = []
-        for k, name, sub, role, status, v in users:
-            if k == 1 or (not sub and (role != 1 or status != 1)):
-                continue
-            frozen = (sub or "").startswith("!cube:")
-            if sub and not frozen and sub != d["uid"]:
-                continue
-            rows.append(
-                dict(
-                    id=str(k),
-                    label=name,
-                    version=str(v),
-                    state="frozen" if frozen else "bound" if sub else "free",
-                )
-            )
-        if d["op"] == "list":
-            return dict(rows=rows)
-        row = next((r for r in rows if r["id"] == d["id"]), None)
-        if (
-            not row
-            or row != d["expected"]
-            or (d["op"] == "bind" and any(r["state"] == "bound" for r in rows))
-        ):
-            return dict(error="账号已关联或状态发生变化")
-        k = int(d["id"])
-        counts = [
-            db.execute(
-                f"SELECT count(*) FROM {table} WHERE user_id=?" + where, (k,)
-            ).fetchone()[0]
-            for table, where in [
-                ("user_sessions", " AND status='active'"),
-                ("tokens", " AND status=1"),
-                ("user_access_tokens", ""),
-            ]
-        ]
-        plan = [
-            f"用户 ID {k} · 保留账号、余额和历史用量",
-            f"撤销 {counts[0]} 个活动会话。全部模型 Key 和访问令牌失效，包括 {counts[1]} 个启用的模型 Key 和 {counts[2]} 个个人访问令牌。",
-            "基础角色设为普通用户，关联期间生效权限由 IAM 决定。",
-        ]
-        if d["preview"]:
-            return dict(plan=plan)
-        if d.get("plan") != plan:
-            return dict(error="会话或令牌已变化，请重新预览")
-        oidc = {
-            "bind": d["uid"],
-            "freeze": "!cube:" + secrets.token_hex(16),
-            "restore": "",
-        }[d["op"]]
-        db.execute(
-            """UPDATE users SET oidc_id=?,password=?,auth_version=auth_version+1,
-             access_token=NULL,access_token_created_at=0,role=1 WHERE id=?""",
-            (oidc, d["hash"], k),
-        )
-        db.execute(
-            "UPDATE user_sessions SET status='revoked',revoked_at=?,revoked_reason='identity_change' WHERE user_id=? AND status='active'",
-            (int(time.time()), k),
-        )
-        db.execute("DELETE FROM user_access_tokens WHERE user_id=?", (k,))
-        db.execute("UPDATE tokens SET status=2,expired_time=1 WHERE user_id=?", (k,))
-        return dict(ok=True, login=row["label"])
-
-
-def mongo_js(js):
-    return subprocess.run(
-        [
-            "docker",
-            "exec",
-            "ov-mongo-1",
-            "mongosh",
-            "--quiet",
-            "sharelatex",
-            "--eval",
-            js,
-        ],
-        text=True,
-        capture_output=True,
-        check=True,
-        timeout=10,
-    ).stdout
-
-
-def flush_leaf(key):
-    if len(key) != 24 or any(c not in "0123456789abcdef" for c in key):
-        raise ValueError()
-    cleanup = """for _,k in ipairs(redis.call('smembers', KEYS[1])) do
-        if string.sub(k,1,5)=='sess:' then redis.call('del',k) end
-        end
-        return redis.call('del',KEYS[1])"""
-    subprocess.run(
-        [
-            "docker",
-            "exec",
-            "ov-redis-1",
-            "redis-cli",
-            "-e",
-            "EVAL",
-            cleanup,
-            "1",
-            "UserSessions:{" + key + "}",
-        ],
-        check=True,
-        capture_output=True,
-        timeout=8,
-    )
-
-    mongo_js("db.CUBE_SESSION_CLEANUP.deleteOne({_id:" + json.dumps(key) + "})")
-
-
-def retry_leaf():
-    keys = json.loads(
-        mongo_js(
-            "print(JSON.stringify(db.CUBE_SESSION_CLEANUP.find().limit(10).toArray().map(x=>x._id)))"
-        )
-    )
-    for key in keys:
-        flush_leaf(key)
-
-
 def adapter(d):
     app = d["app"]
     if app not in catalog.BINDINGS:
         raise ValueError("未注册的关联应用")
-    if app == "ai":
-        return ai(d)
-    if app == "overleaf":
-        if d["op"] != "list":
-            ping = subprocess.run(
-                ["docker", "exec", "ov-redis-1", "redis-cli", "-e", "PING"],
-                capture_output=True,
-                timeout=5,
-            )
-            if ping.stdout.strip() != b"PONG":
-                return dict(error="会话服务不可用，未执行变更")
-        script = (HERE / "leaf.js").read_text()
-        result = run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                "ov-mongo-1",
-                "mongosh",
-                "--quiet",
-                "sharelatex",
-                "--eval",
-                script,
-            ],
-            d,
-        )
-        if result.get("ok"):
-            try:
-                flush_leaf(d["id"])
-            except Exception:
-                result["notice"] = "数据库已提交，旧会话清理将自动重试。"
-        return result
-    if app in catalog.USAGE_BINDINGS:
+    if app in catalog.USAGE_BINDINGS or app in catalog.WEB:
         from http.client import HTTPSConnection
         from urllib.parse import urlsplit
         import modules
 
-        client, node = catalog.USAGE_BINDINGS[app]
+        client, node = catalog.USAGE_BINDINGS.get(app, (app, None))
         site = catalog.WEB[client]
+        if not site.get("instance") or site["phase"] != "active" or site["kind"] not in ("ai", "overleaf", "usage"):
+            raise ValueError("应用不可用")
+        if site["kind"] != "usage":
+            d = {k: v for k, v in d.items() if k not in ("password", "ticket")}
         url = urlsplit(site["origin"])
         if url.scheme != "https" or not url.hostname:
-            raise ValueError("无效台账地址")
+            raise ValueError("无效应用地址")
         conn = HTTPSConnection(url.hostname, url.port, timeout=15)
         try:
             conn.request(
@@ -201,7 +47,7 @@ def adapter(d):
             )
             response = conn.getresponse()
             if response.status != 200:
-                raise RuntimeError("台账关联请求失败")
+                raise RuntimeError("应用关联请求失败")
             return json.load(response)
         finally:
             conn.close()
@@ -234,7 +80,7 @@ def adapter(d):
 
 def audit(d, label, outcome):
     event = {k: d[k] for k in ("actor", "uid", "name", "app", "op", "id")}
-    event.update(at=int(time.time()), label=label, result=outcome)
+    event.update(transaction=d.get("transaction"), at=int(time.time()), label=label, result=outcome)
     with storage.connect() as db:
         db.execute("INSERT INTO link_events(payload) VALUES(%s)", (json.dumps(event),))
 
@@ -247,6 +93,14 @@ def clear_pending():
 def recover_remote():
     if storage.pending():
         app = storage.pending()
+        catalog.read()
+        if app.startswith("{"):
+            event = json.loads(app)
+            result = adapter(dict(app=event["app"], op="status", transaction=event["transaction"]))
+            if result.get("settled"):
+                audit(event, event["label"], "done" if result.get("ok") else "rejected")
+                clear_pending()
+            return
         if app not in catalog.COMPUTE:
             raise ValueError()
         if adapter(dict(app=app, op="recover")).get("ready"):
@@ -334,24 +188,23 @@ def main():
         if d["op"] == "restore"
         else ""
     )
+    d["transaction"] = uuid.uuid4().hex
     audit(d, row["label"], "pending")
     try:
         node = d["app"] in catalog.COMPUTE
-        if node:
-            with storage.connect() as db:
-                db.execute("INSERT INTO link_pending(app) VALUES(%s)", (d["app"],))
+        event = {k: d[k] for k in ("transaction", "app", "actor", "uid", "name", "op", "id")}
+        event["label"] = row["label"]
+        pending = d["app"] if node else json.dumps(event)
+        with storage.connect() as db:
+            db.execute("INSERT INTO link_pending(app) VALUES(%s)", (pending,))
         result = adapter(d)
-        if node and not result.get("recovering"):
+        if not node and not result.get("settled"):
+            raise RuntimeError("awaiting receipt")
+        audit(d, row["label"], "done" if result.get("ok") else "rejected")
+        if not result.get("recovering"):
             clear_pending()
         if not result.get("ok"):
-            audit(d, row["label"], "rejected")
             return dict(error=result.get("error", "关联未完成，请刷新重试"))
-        try:
-            audit(d, row["label"], "done")
-        except OSError:
-            result["notice"] = (
-                result.get("notice", "") + "变更已提交，审计结果写入失败，请核查。"
-            )
     except Exception:
         audit(d, row["label"], "check")
         raise
@@ -367,7 +220,6 @@ if __name__ == "__main__":
     with storage.Lock(3):
         if sys.argv[1:] == ["--retry"]:
             recover_remote()
-            retry_leaf()
             sys.exit()
         try:
             print(json.dumps(main()))
