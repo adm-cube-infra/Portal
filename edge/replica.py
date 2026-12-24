@@ -104,6 +104,7 @@ class Receive(Response):
             if not (
                 len(raw) == size
                 and value["site"] == cfg["site"]
+                and value.get("instance") == cfg["instance"]
                 and isinstance(value["sessions"], dict)
                 and isinstance(value["web"], dict)
                 and value["web"]
@@ -220,6 +221,9 @@ def serve():
     global cutoffs
     cutoffs = json.loads(cutoff_file.read_bytes()) if cutoff_file.exists() else {}
     state = json.loads(store.read_bytes()) if store.exists() else {}
+    if state and (state.get("site") != cfg["site"] or state.get("instance") != cfg["instance"]):
+        # A pre-upgrade or misplaced snapshot cannot grant access.
+        state = {}
     for name in ("status.sock", "slo.sock"):
         sock = base / "local" / name
         sock.unlink(missing_ok=True)
@@ -319,6 +323,7 @@ def instance_snapshot(app, grants, sessions, report=None):
         web[uid] = local
     payload = dict(
         site=key,
+        instance=app["instance"],
         web=web,
         revision=grants["revision"],
         run=grants["run"],
@@ -332,6 +337,7 @@ def instance_snapshot(app, grants, sessions, report=None):
             payload["maintenance"] = app["phase"] == "maintenance"
     if kind == "usage":
         payload["sources"] = app.get("sources", [])
+        payload["node_uuids"] = app.get("node_uuids", {})
     if report and kind == "usage":
         payload["report"] = report
     return payload
@@ -349,6 +355,7 @@ def deliver_instance(item, grants, sessions, master):
     raw = json.dumps(payload, separators=(",", ":")).encode()
     if item["kind"] == "usage":
         scope = dict(client=item["id"], op="scope", sources=payload["sources"],
+                     node_uuids=payload["node_uuids"],
                      revision=payload["revision"], run=payload["run"])
         code, ack = post(item["origin"] + "/internal/cube-bindings", derive("bindings"),
                          json.dumps(scope).encode(), {"Content-Type": "application/json"})
@@ -444,6 +451,7 @@ if __name__ == "__main__":
             threading.Thread(target=publish, args=(t,)).start()
         dynamic_targets()
     else:
-        if len(cfg["push"]) < 40 or not cfg["clients"]:
+        if (len(cfg["push"]) < 40 or not cfg["clients"] or
+                str(UUID(cfg["instance"])) != cfg["instance"] or not UUID(cfg["instance"]).int):
             raise ValueError("invalid web credentials")
         serve()

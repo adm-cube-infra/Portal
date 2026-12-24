@@ -15,6 +15,14 @@ def mysql(query):
     return execute(query)
 
 
+def verify_usage(node, instance):
+    from instance_guard import require_site
+    from cluster_schema import assert_binding
+
+    os.chdir(cluster)
+    require_site(mysql)
+    assert_binding(node, instance)
+
 
 def run(*args):
     subprocess.run(args, check=True, timeout=120, stdout=subprocess.DEVNULL)
@@ -73,6 +81,7 @@ def publish(db, collect):
             "detached",
             "detaching",
             "archived",
+            "archiving",
             "ticket",
             "failed",
         ):
@@ -101,14 +110,15 @@ def pin_hosts(entries):
     def address(value):
         return value if SSH_PORT == 22 else f"[{value}]:{SSH_PORT}"
 
-    names, replacements = set(), []
+    names, replacements, pinned = set(), [], set()
     for app, key in entries:
         check(app)
         host = address(engine.compute_host(app))
-        if host in names:
-            raise ValueError("duplicate node hostname")
         names.update((host, address(app["host"]), address(engine.compute_dns(app))))
         if key is not None:
+            if host in pinned:
+                raise ValueError("duplicate node hostname")
+            pinned.add(host)
             if not re.fullmatch("ssh-ed25519 [A-Za-z0-9+/]{68}", key):
                 raise ValueError("host key")
             replacements.append(host + " " + key)
@@ -207,6 +217,27 @@ def authorize(r):
                 run("mount", str(dest))
 
 
+def usage_lifecycle(db, r):
+    """Retire writers on every configured Usage installation, including late joins."""
+    import web_trust
+
+    phase = r["phase"]
+    if phase == "enable" and not r["restore_host"]:
+        return
+    terminal = phase == "archiving" or (phase == "cancelling" and r["join_origin"] == "cancelled")
+    action = "retire" if terminal else "restore" if phase == "enable" else "detach"
+    cfg = json.loads(db.execute("SELECT payload FROM active_policy").fetchone()["payload"])
+    for app in cfg.get("modules", []):
+        if app["kind"] != "usage" or app["phase"] == "removed":
+            continue
+        if app["phase"] == "ready" and not app.get("stopRevision"):
+            # Registration may precede any installation of the host agent.
+            if (not (Path("/etc/cube-edge") / app["id"] / "config").is_file()
+                    and (not web_trust.CONFIG.exists() or app["id"] not in json.loads(web_trust.CONFIG.read_text()))):
+                continue
+        web_trust.update_usage_node(app, r["app"], action)
+
+
 def process(db, r):
     node = r["id"]
     phase = r["phase"]
@@ -225,7 +256,8 @@ def process(db, r):
         if not collect:
             return
         mysql(
-            f"UPDATE accounting.cluster_node SET enabled={int(enabled)} WHERE node_id='{node}'"
+            f"UPDATE accounting.cluster_node SET enabled={int(enabled)} WHERE node_id='{node}' "
+            f"AND instance_uuid='{r['app']['instance']}' AND NOT retired"
         )
 
     if phase in ("prepared", "update", "installing", "verifying") and r["expired"]:
@@ -257,9 +289,11 @@ def process(db, r):
             or info.get("revision") != report["revision"]
         ):
             return
+        if collect and json.loads(marker.read_text()).get("node_uuid") != r["app"]["instance"]:
+            raise ValueError("Usage snapshot UUID mismatch")
         if collect and not int(
             mysql(
-                f"SELECT COUNT(*) FROM accounting.node_applied_batch WHERE node_id='{node}' AND created_us>UNIX_TIMESTAMP()*1000000-120000000"
+                f"SELECT COUNT(*) FROM accounting.node_applied_batch WHERE node_id='{node}' AND node_uuid='{r['app']['instance']}' AND created_us>UNIX_TIMESTAMP()*1000000-120000000"
             ).strip()
         ):
             return
@@ -284,6 +318,9 @@ def process(db, r):
                     "外网 SSH 已开通" if phase == "publish" else "外网 SSH 已撤下",
                 )
                 return
+        if phase == "enable":
+            usage_lifecycle(db, r)
+            db.execute("UPDATE enrolled SET restore_client=NULL,restore_host=NULL WHERE id=%s", (node,))
         usage(phase != "disable")
         change(dict(enable="active", maintain="maintenance", disable="disabled")[phase])
     elif phase == "cancelling":
@@ -314,6 +351,7 @@ def process(db, r):
             and any(a["id"] == node for a in json.loads(current.read_text()))
         ):
             publish(db, collect)
+        usage_lifecycle(db, r)
         enroll.finish_cancel(db, node, actor, r["join_origin"])
     elif phase == "detaching":
         pin_hosts([(r["app"], None)])
@@ -325,8 +363,14 @@ def process(db, r):
             ).returncode == 0 else None
         if collect:
             mysql(f"ALTER USER 'adm_collector_{node}'@'%' ACCOUNT LOCK")
+        usage_lifecycle(db, r)
         publish(db, collect)
         change("detached", "已关闭转发与采集凭据，保留历史")
+    elif phase == "archiving":
+        usage_lifecycle(db, r)
+        db.execute("""UPDATE enrolled SET restore_client=NULL,restore_host=NULL,
+                       public_keys=NULL,collector=NULL,connector=NULL WHERE id=%s""", (node,))
+        change("archived", "已归档，保留历史 UUID 和用量")
     elif phase == "rotate":
         import node_change
 
@@ -344,7 +388,7 @@ def main():
             raise SystemExit("usage: provision.py [--refresh-host-keys]")
         r = db.execute(
             """SELECT *, updated < now() - interval '30 minutes' expired FROM enrolled
-            WHERE phase IN ('cancelling','claimed','verifying','publish','unpublish','enable','disable','maintain','detaching','rotate')
+            WHERE phase IN ('cancelling','claimed','verifying','publish','unpublish','enable','disable','maintain','detaching','archiving','rotate')
             OR (phase IN ('prepared','update','installing') AND updated < now() - interval '30 minutes')
             ORDER BY (phase='verifying'),updated,id FOR UPDATE SKIP LOCKED LIMIT 1"""
         ).fetchone()

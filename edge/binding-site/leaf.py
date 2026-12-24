@@ -10,26 +10,38 @@ from service import select
 
 
 class Adapter:
-    def __init__(self, uri="mongodb://mongo/sharelatex?replicaSet=overleaf", host="redis"):
+    def __init__(self, instance, uri="mongodb://mongo/sharelatex?replicaSet=overleaf", host="redis"):
+        self.instance = instance
         self.db = MongoClient(uri, serverSelectionTimeoutMS=3000).get_default_database()
+        self.verify_instance()
         self.cache = Redis(host=host, socket_timeout=3, socket_connect_timeout=3)
 
+    def verify_instance(self, session=None):
+        row = self.db.CUBE_INSTANCE.find_one({"_id": "site"}, session=session)
+        if not row:
+            raise ValueError("missing database marker")
+        self.instance.verify(row.get("CUBE_UUID"), row.get("CUBE_PROOF"))
+
     def lookup(self, uid):
+        self.verify_instance()
         user = self.db.users.find_one({"thirdPartyIdentifiers": {"$elemMatch": {
             "providerId": "oidc", "externalUserId": uid}}}, {"email": 1})
         return user and user.get("email")
 
     def probe(self):
+        self.verify_instance()
         if not self.db.client.admin.command("hello").get("setName") or not self.cache.ping():
             raise RuntimeError("replica set and Redis required")
 
     def handle(self, d):
         if d["op"] == "list" or d["op"] != "status" and d["preview"]:
+            self.verify_instance()
             return self.operation(d, None)
         tx = d["transaction"]
         with self.db.client.start_session() as session:
             with session.start_transaction(read_concern=ReadConcern("snapshot"),
                                            write_concern=WriteConcern("majority")):
+                self.verify_instance(session)
                 receipt = self.db.CUBE_BINDING_RECEIPTS.find_one({"_id": tx}, session=session)
                 if receipt is None:
                     result = dict(ok=False) if d["op"] == "status" else self.operation(d, session)

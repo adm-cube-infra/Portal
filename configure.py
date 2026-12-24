@@ -1,6 +1,7 @@
 """Render a private, self-contained deployment tree without editing the checkout."""
 
 import argparse
+from uuid import UUID
 import ipaddress
 import json
 import os
@@ -107,6 +108,14 @@ def envfile(name, values):
 
 
 def generate(cfg):
+    requested = {}
+    for name, value in cfg["instances"].items():
+        if value:
+            uid = UUID(value)
+            check(str(uid) == value.lower() and uid.int not in (0, 2**128-1)
+                  and str(uid) not in requested.values(), "instances." + name)
+        requested[name] = value.lower()
+    write("instance.json", json.dumps(requested))
     site = cfg["site"]
     # The first render needs an address for local listeners and source ACLs.
     endpoint = site["management_ip"]
@@ -414,6 +423,7 @@ def main():
         if isinstance(cfg, dict) and isinstance(cfg.get("portal"), dict):
             cfg.setdefault("web_trust",[])
             cfg["portal"].setdefault("recovery_user", "user")
+        cfg.setdefault("instances", {'management': '', 'portal': ''})
         shape(cfg, read(ROOT / "config.example.yaml"))
         with tempfile.TemporaryDirectory(
             dir=None if args.check else target.parent

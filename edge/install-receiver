@@ -7,7 +7,12 @@ site=$(python3 - "$@" <<'PY'
 import json,sys,ssl,re
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID
 cfg=json.loads(Path(sys.argv[1]).read_bytes())
+access=json.loads(Path(sys.argv[1]).with_name("access.json").read_bytes())
+if (cfg.get("instance") != access["instance"] or str(UUID(cfg["instance"])) != cfg["instance"]
+        or not UUID(cfg["instance"]).int or cfg["site"] != access["client_id"]):
+    raise ValueError("instance UUID or client mismatch")
 if "targets" in cfg or len(cfg["push"])<40 or not cfg["clients"] or not cfg["site"] or not cfg["bind"] or not 1024<=cfg["port"]<=65535:
     raise ValueError("invalid receiver")
 if not re.fullmatch(r"(?:ai|overleaf|usage)[0-9a-f]{20}",cfg["site"]):
@@ -26,6 +31,7 @@ dir="/etc/cube-edge/$site"
 install -d -m700 "$dir"
 install -d /usr/local/lib/cube-policy
 install -m644 "$(dirname "$0")/site_keys.py" /usr/local/lib/cube-policy/
+if [[ $site == usage* ]]; then install -m644 "$(dirname "$0")/mysql_tls.py" /usr/local/lib/cube-policy/; fi
 realpath "$(dirname "$1")" >"$dir/app-path"
 if [[ $site == overleaf* ]];then echo "${CUBE_STATUS_PATH:-/etc/nginx/ov-status.inc}" >"$dir/status-path";fi
 install -m600 "$1" "$dir/config"

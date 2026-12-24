@@ -1,0 +1,42 @@
+#!/bin/bash
+# Run from /root/lab on a dedicated Web host using the reference SSO templates.
+set -euo pipefail
+umask 077
+cd /root/lab
+source ./site
+: "${WEB_IP:?}" "${WEB_HOST:?}" "${MGMT:?}" "${M:?}" "${ID:?}"
+test "$WEB_IP" != "$M"
+test -s web.crt && test -s web.key
+test -s ca.crt && test -s web.pub
+test -s id.template
+test ! -e /etc/nginx/conf.d/internal.conf
+python3 - <<'PY'
+import ipaddress,os,socket
+for name,ip in (("WEB_HOST","WEB_IP"),("MGMT","M"),("ID","M")):
+    values={v[4][0] for v in socket.getaddrinfo(os.environ[name],443,socket.AF_INET)}
+    if values != {str(ipaddress.IPv4Address(os.environ[ip]))}:
+        raise SystemExit("check DNS for "+name)
+PY
+install -m644 src/SSO/bootstrap/web.inc /etc/nginx/cube-web.inc
+sed "/listen 0.0.0.0:443/i\    listen $WEB_IP:443 ssl default_server;" src/SSO/bootstrap/web-default.conf >/etc/nginx/conf.d/00-cube-web.conf
+head -n1 id.template | grep '^map \$http_upgrade ' >/etc/nginx/conf.d/00-events.conf
+cat >app-proxy <<'SH'
+set -euo pipefail
+cd /root/lab
+source ./site
+app=$1 port=$2
+[[ $app =~ ^[a-z0-9-]+$ && $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]]
+host=$(cat "$app/host")
+[[ $host =~ ^[a-z0-9.-]+$ ]]
+test "$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u)" = "$WEB_IP"
+openssl x509 -in web.crt -noout -checkhost "$host" | grep -q 'does match'
+test -s "/etc/nginx/$app-module.inc"
+test -f "/etc/nginx/$app-extra.inc" || touch "/etc/nginx/$app-extra.inc"
+sed -e '1d' -e "s/@ID@/$host/g;s/@M@/$WEB_IP/g;s/ default_server//;s/:9000;/:$port;/" \
+    -e "/^ location \\/ {/i\\ include /etc/nginx/$app-module.inc;\\n include /etc/nginx/$app-extra.inc;" \
+    id.template >"/etc/nginx/conf.d/$app.conf"
+nginx -t && systemctl reload nginx
+SH
+nginx -t
+systemctl restart nginx
+bash edge/install-addresses web "$MGMT" "$M" "$ID" "$WEB_HOST" "$WEB_IP"

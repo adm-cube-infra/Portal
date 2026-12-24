@@ -111,6 +111,17 @@ def from_tunnel(proc, sockets):
     return False
 
 
+def starting_user_manager(uid, cg, exe, status, start):
+    # PAM sets loginuid before PID 1's executor switches to the user's UID.
+    # Readlink can already show systemd by the time we inspect the same PID.
+    return (
+        cg == f"/user.slice/user-{uid}.slice/user@{uid}.service/init.scope"
+        and exe in ("/usr/lib/systemd/systemd-executor", "/usr/lib/systemd/systemd")
+        and re.search(r"^PPid:\s+1$", status, re.M) is not None
+        and 0 <= time.clock_gettime(time.CLOCK_BOOTTIME) - start / ticks < 8
+    )
+
+
 def snapshot(users):
     sockets = tunnel_sockets()
     byuid = {x["uid"]: k for k, x in users.items()}
@@ -126,12 +137,11 @@ def snapshot(users):
                 continue
             start = identity(p)
             login = int((p / "loginuid").read_text())
+            status = (p / "status").read_text()
             ids = list(
                 map(
                     int,
-                    re.search(r"^Uid:\s+(.+)$", (p / "status").read_text(), re.M)[
-                        1
-                    ].split(),
+                    re.search(r"^Uid:\s+(.+)$", status, re.M)[1].split(),
                 )
             )
             owner = byuid.get(login)
@@ -159,6 +169,10 @@ def snapshot(users):
                 login in byuid
                 and not monitor
                 and (ids[1] != login or "/cube-elevated" in cg)
+                and not (
+                    ids[:2] == [0, 0]
+                    and starting_user_manager(login, cg, exe, status, start)
+                )
             )
             # Named system services are stopped via systemd below so Restart= cannot respawn them.
             if not elevated and re.fullmatch(

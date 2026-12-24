@@ -273,6 +273,10 @@ def work():
             JOURNAL.unlink(missing_ok=True)
             return
         seq, i, status, fp = row
+        if i.startswith("mysql-") and "@" in i:
+            import remote_mysql
+            remote_mysql.rotate(sys.modules[__name__], seq, i, status, fp)
+            return
         if i.startswith("key-"):
             import service_keys
             try:

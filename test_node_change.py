@@ -20,10 +20,10 @@ class Rotation(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.lab = Path(temp.name)
-        self.p = SimpleNamespace(lab=self.lab, cluster=self.lab / "cluster", mysql=Mock())
+        self.p = SimpleNamespace(lab=self.lab, cluster=self.lab / "cluster", mysql=Mock(), verify_usage=Mock())
         self.p.cluster.mkdir()
         self.p.atomic = lambda path, data, mode=0o644: path.write_text(data)
-        self.r = dict(id="c1", app=dict(host="192.0.2.1", watch="1"),
+        self.r = dict(id="c1", app=dict(host="192.0.2.1", watch="1", instance="node-1"),
                       public_keys={"host": "pinned"}, detail="", collector=None)
         self.db = Mock()
         self.db.transaction = contextlib.nullcontext
@@ -38,7 +38,8 @@ class Rotation(unittest.TestCase):
         self.journal = self.lab / "rotate-c1.json"
         self.ops = []
         self.failure = None
-        for mock in (patch.object(change, "paths", return_value=self.files),
+        for mock in (patch.object(change.web_trust, "remote_writer", return_value=None),
+                     patch.object(change, "paths", return_value=self.files),
                      patch.object(change, "rpc", side_effect=self.rpc),
                      patch.object(change.os, "chdir")):
             mock.start()
@@ -54,7 +55,7 @@ class Rotation(unittest.TestCase):
 
     def usage(self):
         (self.p.cluster / "applications.json").write_text(json.dumps([
-            dict(id="c1", usageGid=123, host=self.r["app"]["host"])
+            dict(id="c1", instance="node-1", usageGid=123, host=self.r["app"]["host"])
         ]))
         self.files["collector"].write_text("a" * 64 + "\n")
         self.files["stream"].write_text(self.line)
@@ -80,6 +81,21 @@ class Rotation(unittest.TestCase):
         self.assertFalse(self.journal.exists())
         self.assertEqual([op for op, *_ in self.ops].count("node-stage"), 1)
         self.assertEqual(len({tx for _, _, tx in self.ops if tx}), 1)
+
+    def test_wrong_inventory_or_database_blocks_rotation(self):
+        self.usage()
+        self.r["app"]["instance"] = "node-2"
+        with self.assertRaises(ValueError):
+            self.rotate()
+        self.p.verify_usage.assert_not_called()
+        self.r["app"]["instance"] = "node-1"
+        self.p.verify_usage.side_effect = ValueError("mismatched database")
+        with self.assertRaises(ValueError):
+            self.rotate()
+        self.p.verify_usage.assert_called_once_with("c1", "node-1")
+        self.assertFalse(self.ops)
+        self.assertFalse(self.journal.exists())
+        self.p.mysql.assert_not_called()
 
     def test_partial_collector_rejected_before_changes(self):
         self.usage()
@@ -134,6 +150,62 @@ class Rotation(unittest.TestCase):
         self.assertEqual(original, {k: path.read_bytes() for k, path in self.files.items()})
         self.assertFalse(self.journal.exists())
 
+    def test_remote_usage_rotation_no_controller_secret(self):
+        target = dict(id="usage" + "a"*20, kind="usage", instance="site")
+        with patch.object(change.web_trust, "remote_writer", return_value=target), \
+                patch.object(change.web_trust, "writer_request") as submit:
+            self.assertIsNone(self.rotate())
+            self.assertEqual(submit.call_args.args, (target, self.r["app"], "set"))
+            kw = submit.call_args.kwargs
+            self.assertEqual(kw["stream"], self.new)
+            self.assertNotIn(kw["collector"], self.journal.read_text())
+            keys, _, password, self.r["detail"], _ = self.db.execute.call_args.args[1]
+            self.assertIsNone(password)
+            self.assertNotIn("stream", json.loads(keys))
+            self.assertFalse(self.p.mysql.called)
+            submit.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                self.rotate()
+            self.assertTrue(self.journal.exists())
+            submit.side_effect = None
+            self.assertIn("已更新采集", self.rotate())
+            submit.assert_called_with(target, self.r["app"], "finish", tx=kw["tx"])
+            self.assertFalse(self.journal.exists())
+            self.assertEqual([op for op, *_ in self.ops].count("node-stage"), 1)
+
+    def test_remote_usage_rollback_includes_lost_response(self):
+        target = dict(id="usage" + "a"*20, kind="usage", instance="site")
+        for lose_set in (True, False):
+            with self.subTest(lose_set=lose_set), \
+                    patch.object(change.web_trust, "remote_writer", return_value=target), \
+                    patch.object(change.web_trust, "writer_request") as submit:
+                if lose_set:
+                    submit.side_effect = [TimeoutError, True]
+                else:
+                    self.failure = "node-switch"
+                with self.assertRaises(TimeoutError):
+                    self.rotate()
+                self.assertEqual([a.args[2] for a in submit.call_args_list], ["set", "revert"])
+                self.assertEqual(submit.call_args_list[0].kwargs["tx"], submit.call_args.kwargs["tx"])
+                self.assertEqual(self.files["watch"].read_text(), self.line)
+                self.assertFalse(self.p.mysql.called)
+                self.assertFalse(self.journal.exists())
+
+    def test_restore_management_channel_when_writer_offline(self):
+        target = dict(id="usage" + "a"*20, kind="usage", instance="site")
+        with patch.object(change.web_trust, "remote_writer", return_value=target), \
+                patch.object(change.web_trust, "writer_request", side_effect=TimeoutError) as submit:
+            with self.assertRaises(TimeoutError):
+                self.rotate()
+            self.assertEqual(self.files["watch"].read_text(), self.line)
+            self.assertEqual(self.ops[-1][0], "node-revert")
+            self.assertTrue(self.journal.exists())
+            submit.side_effect = None
+            self.failure = "node-check"
+            with self.assertRaises(TimeoutError):
+                self.rotate()
+            self.assertFalse(self.journal.exists())
+
     def test_node_receiver(self):
         spec = importlib.util.spec_from_file_location("binding_node", HERE / "bindings/node.py")
         receiver = importlib.util.module_from_spec(spec)
@@ -145,7 +217,9 @@ class Rotation(unittest.TestCase):
         for path in ("/etc/cube-node", "/etc/cube-push/key", "/etc/cube-telemetry"):
             local(path).parent.mkdir(exist_ok=True, parents=True)
             local(path).write_text("c1")
-        tx = dict(node="c1", collect=False, tx="a"*32, client="b"*64)
+        local("/etc/cube-node-uuid").write_text("node-1")
+        (self.lab / "instance").write_text("node-1")
+        tx = dict(node="c1", instance="node-1", collect=False, tx="a"*32, client="b"*64)
         def send(op, **updates):
             return receiver.service_key(dict(tx, op=op) | updates)
         with patch.object(receiver, "Path", side_effect=lambda s: Path(s) if str(s).startswith(str(self.lab)) else local(s)):
@@ -169,7 +243,7 @@ class Rotation(unittest.TestCase):
 
 class Hostname(unittest.TestCase):
     def setUp(self):
-        self.app = dict(id="c1", host="192.0.2.8", watch="1", dns="server1")
+        self.app = dict(id="c1", host="192.0.2.8", watch="1", dns="server1", instance="node-1")
         self.host = "server1-test.internal.example.org"
         self.key = "ssh-ed25519 " + "A" * 68
         self.row = dict(id="c1", app=self.app, phase="active", public_keys={"host": self.key})

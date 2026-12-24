@@ -3,10 +3,13 @@
 import secrets, hashlib, re, ipaddress, json, time, hmac, base64, socket
 from pathlib import Path
 import storage, engine
+from instances import allocate
 from psycopg.types.json import Jsonb
 
 
 def digest(v):
+    if not isinstance(v, str):
+        raise PermissionError()
     return hashlib.sha256(v.encode()).hexdigest()
 
 
@@ -31,6 +34,7 @@ def resume_phase(detail):
             "disable",
             "maintain",
             "detaching",
+            "archiving",
             "rotate",
             "publish",
             "unpublish",
@@ -87,9 +91,11 @@ def check_slot(db, node):
 
 
 def finish_cancel(db, node, actor, origin):
-    if origin not in ("cancelled", "detached", "archived"):
+    if origin not in ("cancelled", "detached"):
         raise ValueError("接入前状态无效")
     db.execute("UPDATE enrolled SET join_origin=NULL WHERE id=%s", (node,))
+    if origin == "cancelled":
+        db.execute("UPDATE enrolled SET restore_client=NULL,restore_host=NULL WHERE id=%s", (node,))
     change(db, node, origin, actor, "已取消本次接入")
 
 
@@ -124,7 +130,7 @@ def admin(data, actor, config):
         if op == "list":
             items = list(
                 db.execute(
-                    """SELECT id,host(ip) ip,phase,join_origin,wan,public_keys->>'host' host_key,app->>'dns' dns,app->>'title' title,detail,operator,revision,epoch,to_char(updated,'YYYY-MM-DD HH24:MI:SS') updated,expiry>now() valid FROM enrolled ORDER BY length(id), id"""
+                    """SELECT id,host(ip) ip,phase,join_origin,wan,public_keys->>'host' host_key,app->>'dns' dns,app->>'instance' instance,app->>'title' title,detail,operator,revision,epoch,to_char(updated,'YYYY-MM-DD HH24:MI:SS') updated,expiry>now() valid FROM enrolled ORDER BY length(id), id"""
                 )
             )
             number = next_number(items) if engine.TRANSPORT == "dns" else None
@@ -166,7 +172,8 @@ def admin(data, actor, config):
             ):
                 raise ValueError("请填写未使用的实验网地址和有效节点名称。")
             if db.execute(
-                "SELECT 1 FROM enrolled WHERE ip=%s OR app->>'title'=%s", (ip, title)
+                """SELECT 1 FROM enrolled WHERE phase NOT IN ('archived','cancelled')
+                    AND (ip=%s OR app->>'title'=%s)""", (ip, title)
             ).fetchone():
                 raise ValueError("节点已登记。")
             n = next_number(db.execute("SELECT id FROM enrolled"))
@@ -178,7 +185,6 @@ def admin(data, actor, config):
                 title=title,
                 host=ip,
                 gid=32000 + n * 50,
-                instance=str(__import__("uuid").uuid4()),
                 kind="compute",
                 watch=str(n),
                 dns="server" + str(n),
@@ -186,6 +192,7 @@ def admin(data, actor, config):
                 registered=True,
             )
             check_dns(app)
+            app["instance"] = allocate(db, data.get("instance"), "compute", node)
             db.execute(
                 "INSERT INTO enrolled(id,ip,app,phase,operator) VALUES (%s,%s,%s,'new',%s)",
                 (node, ip, Jsonb(app), actor),
@@ -203,8 +210,6 @@ def admin(data, actor, config):
                     "ticket",
                     "failed",
                     "detached",
-                    "archived",
-                    "cancelled",
                 },
                 "retry": {"failed"},
                 "cancel": CANCELLABLE if row["join_origin"] else set(),
@@ -238,6 +243,10 @@ def admin(data, actor, config):
                 )
             ):
                 allowed["unpublish"].add(row["phase"])
+            if op == "ticket" and row["phase"] == "detached" and not row["restore_client"]:
+                raise ValueError("原凭据不可用，请归档后作为新节点登记。")
+            if op == "retry" and row["phase"] == "failed" and resume_phase(row["detail"]) == "claimed" and not row["client"]:
+                raise ValueError("请重新签发令牌。")
             if row["phase"] not in allowed.get(op, set()):
                 raise PermissionError()
         if op == "cancel":
@@ -245,7 +254,8 @@ def admin(data, actor, config):
                 check_slot(db, node)
             # Revoke admission in the same transaction. No RPC to the joining host.
             db.execute(
-                """UPDATE enrolled SET ticket=NULL,expiry=NULL,client=NULL,
+                """UPDATE enrolled SET ticket=NULL,expiry=NULL,
+                          restore_client=COALESCE(client,restore_client),client=NULL,
                           public_keys=NULL,collector=NULL WHERE id=%s""",
                 (node,),
             )
@@ -262,12 +272,14 @@ def admin(data, actor, config):
             token = secrets.token_urlsafe(32)
             db.execute(
                 """UPDATE enrolled SET join_origin=COALESCE(join_origin,
-                   CASE WHEN phase IN ('archived','detached') THEN phase ELSE 'cancelled' END),
+                   CASE WHEN phase='detached' THEN phase ELSE 'cancelled' END),
+                   restore_client=COALESCE(client,restore_client),
+                   restore_host=COALESCE(public_keys->>'host',restore_host),
                    ticket=%s,expiry=now()+interval '20 min',client=NULL,public_keys=NULL WHERE id=%s""",
                 (digest(token), node),
             )
             change(db, node, "ticket", actor)
-            return dict(id=node, token=token)
+            return dict(id=node, token=token, instance=(app if op=="register" else row["app"])["instance"])
         if op in ("enable", "disable"):
             db.execute("UPDATE enrolled SET join_origin=NULL WHERE id=%s", (node,))
         if op in ("enable", "disable", "maintain", "publish", "unpublish"):
@@ -316,14 +328,15 @@ def admin(data, actor, config):
             return dict(revision=rev, operation=ident)
         if op == "detach":
             db.execute(
-                "UPDATE enrolled SET client=NULL,ticket=NULL WHERE id=%s", (node,)
+                """UPDATE enrolled SET restore_client=client, restore_host=public_keys->>'host',
+                    client=NULL,ticket=NULL WHERE id=%s""", (node,)
             )
         change(
             db,
             node,
             dict(
                 detach="detaching",
-                archive="archived",
+                archive="archiving",
                 retry=resume_phase(row["detail"]),
                 rotate="rotate",
                 update="update",
@@ -333,19 +346,35 @@ def admin(data, actor, config):
         return {}
 
 
+def verify_claim(row, data):
+    # The one-use ticket authorizes onboarding. Restoration additionally proves
+    # possession of a previous client credential and retains the pinned host.
+    if row["restore_client"]:
+        if (row["restore_host"] != data["keys"]["host"]
+                or data.get("instance") != row["app"]["instance"]
+                or not hmac.compare_digest(row["restore_client"], digest(data.get("previous", "")))):
+            raise PermissionError()
+    elif row["join_origin"] == "detached" or data.get("previous"):
+        raise PermissionError()
+
+
 def machine(data, ip):
     op = data["op"]
     with storage.connect(named=True) as db:
         if op == "claim":
             db.execute("SELECT pg_advisory_xact_lock(71932,11)")
         row = db.execute(
-            "SELECT *,expiry>clock_timestamp() valid FROM enrolled WHERE ip=%s FOR UPDATE",
+            """SELECT *,expiry>clock_timestamp() valid FROM enrolled WHERE ip=%s
+               AND phase NOT IN ('archived','cancelled') FOR UPDATE""",
             (ip,),
         ).fetchone()
         if not row:
             raise PermissionError()
         node = row["id"]
         client = digest(data["client"])
+        instance = row["app"]["instance"]
+        if data.get("instance") not in (None, "", instance):
+            raise PermissionError()
         if op == "claim":
             if (
                 row["phase"] != "ticket"
@@ -362,6 +391,7 @@ def machine(data, ip):
                 for x in keys.values()
             ):
                 raise ValueError("公钥无效")
+            verify_claim(row, data)
             if not re.fullmatch("[a-f0-9]{64}", data["client"]):
                 raise ValueError()
             db.execute(
@@ -369,9 +399,14 @@ def machine(data, ip):
                 (client, Jsonb({k:v for k,v in keys.items() if k!="stream" or "usageGid" in row["app"]}), secrets.token_hex(32) if "usageGid" in row["app"] else None, node),
             )
             change(db, node, "claimed", row["operator"])
-            return dict(id=node)
+            return dict(id=node, instance=instance)
         if not row["client"] or not hmac.compare_digest(client, row["client"]):
             raise PermissionError
+        if op == "identity":
+            if (data.get("id") != node or data.get("host") != row["public_keys"]["host"]
+                    or row["phase"] not in ("ready","active","disabled","maintenance","update")):
+                raise PermissionError()
+            return dict(id=node, instance=instance)
         if op == "fetch" and row["phase"] in (
             "prepared",
             "installing",
@@ -380,6 +415,7 @@ def machine(data, ip):
             change(db, node, "installing", row["operator"])
             return dict(
                 id=node,
+                instance=instance,
                 phase="installing",
                 watch=row["app"]["watch"],
                 collector=row["collector"],
@@ -415,4 +451,4 @@ def machine(data, ip):
                 row["operator"],
                 data["step"],
             )
-        return dict(id=node, phase=row["phase"])
+        return dict(id=node, instance=instance, phase=row["phase"])

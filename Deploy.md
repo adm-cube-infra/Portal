@@ -1,6 +1,6 @@
 # Cube Portal 管理平台部署
 
-在已完成 [SSO 三节安装](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md) 的同一台 M 运行。只需要 SSO 和 Portal 两个仓库。Portal 内置管理机 SSH、sudo、策略回执与应用登记。计算节点和其他业务服务在验收之后按需接入。使用 Debian 13 amd64、root Bash 和默认目录 `/root/lab`。以下是首次部署流程。
+在已完成 [SSO 三节安装](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md) 的同一台 M 运行。只需要 SSO 和 Portal 两个仓库。Portal 内置管理机 SSH、sudo、策略回执与应用登记。计算节点和其他业务服务在验收之后按需接入。使用 Debian 13（amd64 或 arm64）、root Bash 和默认目录 `/root/lab`。以下是首次部署流程。
 
 首装时确认 `portal.ldap_reader` 与 SSO、Portal、Compute 三端一致，默认为 `CUBE_LDAP_READER`。自定义名称用 `CUBE_` 开头，后接大写英文字母或数字，允许用单个下划线分段，总长不超过 31。其余三个内置服务账号名称不可复用。旧环境的账号、策略和节点绑定不会随配置文件自动迁移。
 
@@ -112,7 +112,8 @@ systemctl restart nginx
 for u in cube-policy cube-check root cube-roles;do runuser -u postgres -- createuser "$u";done
 runuser -u postgres -- createdb cube_portal
 runuser -u postgres -- psql -v ON_ERROR_STOP=1 -c 'REVOKE ALL ON DATABASE cube_portal FROM PUBLIC; GRANT CONNECT ON DATABASE cube_portal TO "cube-policy","root","cube-check","cube-roles"'
-for s in schema portal replica mail enroll;do runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 cube_portal <cube-portal/database/$s.sql;done
+for s in schema portal replica mail enroll instances;do runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 cube_portal <cube-portal/database/$s.sql;done
+python3 cube-portal/database/identity.py --init
 cp -r cube-portal/edge .
 bash edge/install
 ```
@@ -183,6 +184,8 @@ server {
 }
 server {
  listen @M@:443 ssl;
+ set $cube_lan_address @M@;
+ include /etc/nginx/cube-web.inc;
  server_name @PORTAL@;
  if ($host != @PORTAL@) {return 421;}
  if ($ssl_server_name != @PORTAL@) {return 421;}
@@ -403,7 +406,7 @@ python3 /root/lab/src/Portal/lab/read-code.py "$test_email"
 
 检查策略进度到“已生效”，再使用独立浏览器验证普通账号只能访问授权应用。若卡在同步中，查看回执指向的节点和服务，核对证书、时间与 DNS，再看对应服务日志。
 
-如需接入计算节点，继续 [Compute 部署](https://github.com/adm-cube-infra/Compute/blob/main/Deploy.md)。无需登记计算节点即可部署 [AI](https://github.com/adm-cube-infra/AI/blob/main/Deploy.md)、[Overleaf](https://github.com/adm-cube-infra/Ayakaleaf/blob/cube-server-pro/Deploy.md)、[Usage](https://github.com/adm-cube-infra/Usage/blob/cube-main/Deploy.md)。反向代理生成器 `app-proxy` 使用首装时生成的 `id.template`，需要各实例先安装自己的本地接收端。若使用两个同类型实例，分别修改目录名、Compose 项目、主机端口和监听地址。每次先登记再部署，最后启用并等待回执。导出的接入配置与实例 ID 绑定，移除重建后需重新领取。
+管理机和计算节点的架构可以不同。接入包同时携带 amd64 与 arm64 的 cloudflared，安装器由计算节点本机选择并校验，证书轮换和管理地址刷新仍维护同一个 package.tgz。如需接入计算节点，继续 [Compute 部署](https://github.com/adm-cube-infra/Compute/blob/main/Deploy.md)。无需登记计算节点即可部署 [AI](https://github.com/adm-cube-infra/AI/blob/main/Deploy.md)、[Overleaf](https://github.com/adm-cube-infra/Ayakaleaf/blob/cube-server-pro/Deploy.md)、[Usage](https://github.com/adm-cube-infra/Usage/blob/cube-main/Deploy.md)。反向代理生成器 `app-proxy` 使用首装时生成的 `id.template`，需要各实例先安装自己的本地接收端。若使用两个同类型实例，分别修改目录名、Compose 项目、主机端口和监听地址。每次先登记再部署，最后启用并等待回执。导出的接入配置与实例 ID 绑定，移除重建后需重新领取。
 
 ## 6. 更新
 
@@ -536,14 +539,20 @@ lab=Path('/root/lab')
 root=Path('/etc/nginx/conf.d')
 ip=os.environ["M"]
 def public(s):
-    return (s.replace(' default_server;', ';')
+    s=re.sub(r"(?m)^ (?:set \$cube_lan_address [^;]+|include /etc/nginx/cube-web[.]inc);\n", "", s)
+    s=(s.replace(' default_server;', ';')
         .replace('/root/lab/web.', '/root/lab/public.')
         .replace('listen '+ip+':443 ssl;', 'listen 127.0.0.1:8443 ssl;'))
+    if (re.findall(r"(?m)^\s*listen\s+([^;]+);", s) != ["127.0.0.1:8443 ssl"]
+            or "cube-web.inc" in s or "$cube_lan_address" in s):
+        raise ValueError("请核对公网虚拟主机监听地址和模板")
+    return s
 servers=[]
 s=(root/'cube.conf').read_text().split('server {',1)[1]
 s=s.replace(' location / {',(lab/'id-public.inc').read_text()+'\n location / {')
 servers.append(public('server {'+s.replace(os.environ['IN'],os.environ['OUT'])))
-s='server {'+(root/'internal.conf').read_text().split('server {')[-1]
+s='server {'+next(part for part in (root/'internal.conf').read_text().split('server {')[1:]
+                  if ' location = /join/install.py' in part)
 s=s[:s.index(' location = /join/install.py')]+' location ^~ /join/ {return 404;}\n'+s[s.index(' access_log off;'):]
 servers.append(public(s.replace(os.environ['IN'],os.environ['OUT'])))
 import json
@@ -591,7 +600,7 @@ systemctl start cube-cert.service
 journalctl -u cube-cert.service -n 10 --no-pager
 ```
 
-用超级管理员登录门户，进入授权管理 → 证书管理。初装有四张内部证书，使用标准路径在 M 部署 Usage 后增加三张 MySQL 证书。Web 泛域名证书继续由 Nginx 独立维护。普通成员和委派管理员均无证书入口。证书服务复用门户 SMTP 设置。隔离收件箱只记录到期邮件的收件事件，不转发。
+用超级管理员登录门户，进入授权管理 → 证书管理。初装有四张内部证书，使用标准路径在 M 部署 Usage 后增加三张 MySQL 证书。每套已接入受限信任通道的异机 Usage 另列三张，按站点名称和完整实例 UUID 区分。Web 泛域名证书继续由 Nginx 独立维护。普通成员和委派管理员均无证书入口。证书服务复用门户 SMTP 设置。隔离收件箱只记录到期邮件的收件事件，不转发。
 
 建议先在隔离环境验证轮换，保留本地 root 登录。更换根 CA 前检查节点均在线、同机 Web 服务和计算节点安装包均使用当前版本。更换后测试全新浏览器登录、各节点 LDAPS 查询和应用登录。非标准数据库卷和自定义信任链需要管理员另行分发或轮换。详见[证书运维](https://github.com/adm-cube-infra/Docs/blob/main/superadmin-guide/certificates.md)。
 
@@ -599,12 +608,37 @@ journalctl -u cube-cert.service -n 10 --no-pager
 
 先备份数据库、证书、站点配置和旧渲染树。确认没有正在执行的轮换。使用原 config.yaml 在新目录运行 configure.py，按前文安装 policy 下的 Python、JS 和 systemd 单元以及 web-trust.json、jwks.nginx。重跑 database/mail.sql（以 postgres 用户在 cube_portal 数据库执行，幂等）。在认证域名与管理 IP 的 Nginx server 中加入 `include /etc/nginx/cube-jwks.inc;`，已发布的公网 ID 也应同步。保留原 Portal 站点及其他反代。执行 systemctl daemon-reload、systemctl restart cube-policy、nginx -t、systemctl reload nginx、systemctl start cube-cert.service。对照认证域名和管理 IP 下同一应用的 /application/o/应用slug/jwks/ 响应，确认均包含当前公钥。只安装 SSO 的环境无需引入该网关。
 
+### 独立 Web 主机 W
+
+M 保留 Portal、SSO 和管理入口。W 可以单独承载任意一项或多项业务，支持与 M 不同的处理器架构。参考部署使用 DNS 模式。管理机、Web 主机及计算节点均解析相同的内部域名。ID、管理域名、门户指向 M，业务域名指向 W。每个名称只返回一个 IPv4。W 必须能访问 M 的内部 HTTPS，M 能访问 W 的业务 HTTPS 和受限维护 SSH。异机 Usage 还需计算节点能以 SSH 直达 W。
+
+1. 在 M 生成下节的 web 密钥，核对 W 主机指纹，将每个实际使用的维护主机名加入 web-hosts。只传 web.pub 公钥和 ca.crt。将 M 的 /root/lab/id.template 和 site 文件复制到 W 的 /root/lab，核对 site 中没有现场额外凭据。W 在 /root/lab/src 下检出对应版本的 SSO 和 Portal，供使用静态模板和 edge 目录。无需安装第二套 SSO 和 Portal。
+2. 在 W 单独安装覆盖业务域名的 HTTPS 证书 web.crt 和私钥 web.key，权限 0600。不要复制管理机内部 tls.key、内部 CA 私钥、auth 目录或门户数据库。以下为 W 首装示例，替换示例地址与 WEB_HOST。使用与业务站点共用的一个稳定域名作为 W 的地址检查目标，也可单独建立解析。即使尚未部署 Usage，也可以使用 AI 或其他本站域名。
+
+```bash
+set -euo pipefail
+umask 077
+cd /root/lab
+apt-get update
+apt-get install -y docker.io docker-cli docker-compose docker-buildx nginx python3-yaml python3-requests python3-cryptography openssl ca-certificates openssh-server curl git
+systemctl enable --now docker nginx
+test ! -e edge
+cp -r src/Portal/edge .
+echo 'export WEB_IP=192.0.2.20 WEB_HOST=web-demo.internal.example.org' >>site
+bash edge/install-web
+```
+
+3. 在 IAM 分别登记应用，把各自的接入 JSON 只传到 W 对应站点目录。按下节配置 web_trust，再按业务仓库 Deploy.md 在 W 安装接收端和应用。站点目录、回环端口与容器名均须独立。W 使用 app-proxy 生成业务入口。M 的端口和地址保留用于来源检查、认证回调和令牌验证。W 的公网防火墙与 M 分别配置。
+4. 启用后登录各服务，核对策略版本、Usage 个人摘要及统一退出。用节点实际采集检查转发凭据。分别在 M、W 运行 `systemctl start cube-addresses` 检查地址。M 和 W 同时改址时先在两台主机更新网卡和 DNS，再刷新。Web 主机不得与 M 共用 IP。
+
+内部根证书变更后，新装站点前从 M 更新 W 的 ca.crt 公共副本。已启用站点按各自的 trust.pem 接收更新。W 上的 Usage MySQL 证书通过同一受限通道单独管理，轮换 MySQL 证书不会更换内部根证书。
+
 ### 可选的异机 Web 证书接入
 
 默认 `web_trust: []` 适用于同机。独立 Web 主机可承载多个实例，无须登记为 Compute。先按对应组件文档部署服务及本地授权接收端，确保 Web 主机能解析和访问 ID 域名、M 的内部 HTTPS 以及实际需要的回调路径。反代只放行必要的来源和路径。业务数据库、域名与代理配置由各服务自行管理。
 
 1. 在 M 执行 `test -s /etc/cube-links/web || ssh-keygen -q -t ed25519 -N "" -f /etc/cube-links/web`。Web 主机控制台核对 SSH 主机公钥，在 M 的 /etc/cube-links/web-hosts 写入已核实的 known_hosts 条目，条目使用与 host 完全一致的域名或 IP，非默认端口使用 [host]:端口。仅将 web.pub 和 /root/lab/ca.crt 公共部分安全复制到 Web 主机。
-2. 在异机部署最新版 edge 目录，使用原 receiver.json 和站点证书运行 install-receiver。以 root 在该机执行 `bash edge/install-web-trust "$SITE" "$CONTAINER" ca.crt web.pub "$ID"`。SITE 为门户分配的实例 ID，CONTAINER 为该实例唯一的业务容器名，ID 为认证域名（不带协议）。该机需有 Debian ca-certificates、Python 3、python3-yaml、OpenSSH、Docker 和 systemd。安装器添加受限的 SSH 命令，保留原有维护通道。
+2. 在异机部署最新版 edge 目录，使用原 receiver.json 和站点证书运行 install-receiver。以 root 在该机执行 `bash edge/install-web-trust "$SITE" "$CONTAINER" ca.crt web.pub "$ID"`。SITE 为门户分配的实例 ID，CONTAINER 为该实例唯一的业务容器名，ID 为认证域名（不带协议）。该机需有 Debian ca-certificates、Python 3、python3-yaml、python3-cryptography、OpenSSH、Docker 和 systemd。安装器添加受限的 SSH 命令，保留原有维护通道。
 3. 将业务容器的 /cube.crt 只读绑定源改为 `/etc/cube-edge/${SITE}/trust.pem`，按组件文档重新创建该容器。每个实例独立挂载。证书包包含启用的 Debian Mozilla 公共根及 Cube 内部根，不会修改全机信任。若另有组织私有 CA，先评估并扩展证书包来源。
 4. 在 M 的 Portal config.yaml 填写如下映射，重新渲染，将生成的 web-trust.json 以 0600 安装到 /etc/cube-policy/web-trust.json。配置应与已启用的 Web 实例一一对应。移回本机后删除对应行并重新安装映射。
 
@@ -613,9 +647,20 @@ web_trust:
   - site: ai0123456789abcdef0123
     host: ai.internal.example.org
     port: 22
+  - site: usage0123456789abcdef0123
+    host: usage.internal.example.org
+    port: 22
 ```
 
-完成一次性接入后从门户操作轮换。查看“验证与分发回执”，核对预检、双根和提交阶段的摘要。每次分发会重启指定容器与实例接收服务。SSH 端口无须对公网开放。独立 MySQL、非标准授权接收端或自定义证书挂载需要另行适配。
+完成一次性接入后从门户操作轮换。查看“验证与分发回执”，核对预检、双根和提交阶段的摘要。每次分发会重启指定容器与实例接收服务。SSH 端口无须对公网开放。数据库与 W 分离、非标准授权接收端或自定义证书挂载需要另行适配。
+
+### 异机 Usage MySQL 证书验收
+
+1. 按 Usage 手册完成 W 上的 Web 接入、集群初始化和数据库实例绑定。一个站点使用一个独立父目录，接入目录与 cluster 同级。M 上第 3 节已安装 policy 下的 Python 和前端文件。W 上的 install-receiver 会随 Usage 安装 site_keys.py 和 mysql_tls.py，install-web-trust 负责受限命令。已有部署应同步更新 M、W 两端，在 W 安装 Debian 13 的 python3-cryptography 并重跑上述两个安装步骤。无需开放数据库端口。
+2. 核对 cluster/.env 的 CUBE_INSTANCE_UUID、ADM_ETC 和 ADM_DB_DATA。受限命令按已登记的站点 ID 和完整 UUID 核验接入文件、运行中数据库的真实挂载，以及数据库中的实例密钥验证值。证书列表只返回公有证书。只有超级管理员明确查看或下载私钥时才请求对应密钥。凭据和数据库不匹配时先检查该站点的原始配置与备份。
+3. 在证书管理按 UUID 找到目标台账，记录 CA、服务端和客户端的指纹。任选一张发起轮换。三张证书同时更新，有效期十年。通过 ALTER INSTANCE RELOAD TLS 加载，使用台账报表账号和新客户端证书建立校验 CA 的 TCP 连接，执行节点查询并核对加密套件、服务端到期时间及三张证书指纹。已启用站点还要通过业务和 OIDC 检查。检查分发回执、导出结果，并确认其他台账的指纹不变。
+4. 到期提醒沿用门户的 SMTP 和超级管理员收件人。在到期前 180、90、30、7、1 天及过期时分别提醒一次。异机提醒按站点、证书、指纹和收件人去重。站点不可达时无法读取有效期，请先恢复信任通道。
+5. 提交前失败会恢复原来的六份证书和密钥文件并重新验证 TLS。已作出提交决定但回执丢失时只重试确认。若显示等待恢复，保留 M 的 /root/lab/cert-rollback.json 和 W 的 /etc/cube-edge/站点ID/mysql-rollback.json。W 的恢复文件含私钥，仅供 root 使用。恢复原实例、挂载和通信后，在 M 执行 `systemctl start cube-cert.service` 或等待定时任务，核对回执后再进行下一项操作。不要在等待恢复时替换实例或改动原文件。
 
 ## 账号、密钥和地址维护
 
@@ -659,3 +704,45 @@ web_trust:
 更新 Portal 的 engine.py、cube-roles.py、cube-hub.py、cube-edge.py 及每个接收端的 replica.py，重启对应服务，并同步更新 Ayakaleaf Web 镜像。先更新各端程序和管理侧授权投影，等首个正常授权快照生效，再开始维护。旧版本已作废的令牌须重新生成。
 
 实例维护时临时拒绝用户请求，保留仍有授权用户的 AI Key 和 Git Token。禁用账号或撤销用户的实例使用权则令旧凭据失效。门户在本地授权记录中保存撤权时间，即使用户在维护中失去并重新获得授权，恢复后也不能继续使用旧凭据。不要将实例停用当作普通轮换操作。
+
+## 实例 UUID 和已有部署升级
+
+1. SSO 先按其部署手册登记并验证身份。Portal 首装前按需填写 `instances.management` 和 `instances.portal`，留空自动分配。管理机、SSO 和 Portal 同机时仍各自占一个 UUID。IAM 超级管理员在应用管理和计算节点接入中可以按完整 UUID 搜索，复制后与部署端核对。管理节点使用基础设施卡片中的标识。
+2. 新建应用或节点时可填写未使用的 UUID。已退役记录永久保留，不能复用旧 UUID。恢复原业务实例须提供原数据库、应用接入配置和原安装密钥，计算节点恢复须验证原有客户端凭据和主机密钥。正式归档后应走新登记，独立核对全局授权和未来节点规则。
+3. 旧版升级前暂停策略编辑，确认没有待生效版本。备份 cube_portal、受管站点数据、原配置和凭据。保留原 registered.json 以及当前运行的节点目录。使用原配置将新源码渲染至新目录，按前文更新 cube-portal。以下迁移从已登记节点和当前策略中的模块记录回填 UUID。缺失或重复时先核查原始登记，禁止按名称或 IP 猜测。全新部署已包括这些步骤。
+
+```bash
+set -euo pipefail
+cd /root/lab
+for s in enroll instances; do
+  runuser -u postgres -- psql -Xq -v ON_ERROR_STOP=1 cube_portal <"cube-portal/database/$s.sql"
+done
+python3 cube-portal/database/identity.py --init
+python3 cube-portal/database/identity.py
+```
+
+4. 保管 guard/installation.key 和 auth/cube-instance.json。日常核对只运行不带 --init 的命令。原密钥与库不匹配时停止操作。按第 3 节同步更新 policy、管理页面、身份关联、地址刷新、投影及推送程序。先部署登记接口，再按 Compute 手册核对存量节点标记。升级 Usage、AI、Ayakaleaf 时分别按对应 Deploy.md 接管已核实的业务库，接收端和身份关联服务需与门户同步更新。不要以示例文件覆盖现场密钥。
+5. 旧站点先按门户核对 access.json 中的 instance、client_id 和原有凭据。对每个已核实的目录在应用机执行 `python3 /root/lab/edge/upgrade-instance /root/lab/ai`（按实际路径替换脚本和应用目录）。它会核对站点目录和接收端凭据，补齐接收端 UUID。若发现不符，停止并核对备份。新装无需运行。接收端升级后会拒绝不含实例标识的旧快照。
+6. 重启 cube-policy、cube-delivery、各站点接收端和节点代理，先执行 `systemctl start cube-roles` 再执行 `systemctl restart cube-push`，确保相同策略版本也能收到新格式快照。检查三类标识是否一致，包括 IAM 列表、应用接入配置的 instance，以及各节点 /etc/cube-node-uuid。复查台账授权范围回执、采集时间及导出数据。
+
+## 多网卡访问
+
+参考部署使用同版本 SSO 的 id.template 和 /etc/nginx/cube-web.inc。首次启用前在主机或上游防火墙仅允许校园网和受信任的虚拟网络访问 TCP 443。按实际入站接口和地址段配置，禁止公网直接访问源站。通配监听本身不执行 Cloudflare Access 检查。公网仍经 Tunnel 进入 127.0.0.1:8443。
+
+已有同机站点在维护窗口执行下列命令。先更新 cube-sso/bootstrap。每个 --app 参数是 /root/lab 下的实例目录名，按实际情况增删。异机 Web 在对应服务器将首个参数设为业务内网 IPv4，仅传本机的 --app。脚本仅处理参考布局，遇到自定义站点时先核对实际配置。
+
+```bash
+cd /root/lab
+source ./site
+python3 cube-sso/bootstrap/web_listeners.py "$M" --id "$ID" --portal "$PORTAL" --app ai --app usage --app ov
+```
+
+仅在用户终端将 ID、门户和各业务域名解析到相应机器的虚拟 IP。保留服务器间管理域名的内网解析。用相同域名分别经两张网卡登录和退出，核对虚拟网入口拒绝 /join/、/cube-node/、/cube-module/、/edge-end 和 /internal/，管理内网采集与登记仍可用。换 IP 后核对各站点中显式 listen 和 cube_lan_address 都指向新地址。手工生成公网配置时禁止复制 cube-web.inc 到 Tunnel 站点。
+
+## 异机 Usage 的采集凭据与来源地址
+
+首次使用前，在每台 Usage 主机 W 上按前文安装受限 Web 信任通道，并更新同版的 `edge/site_keys.py` 和 Usage 的 `cluster/scripts/node_lifecycle.py`。管理机 M 安装对应版本的 `policy/node_change.py`、`policy/web_trust.py` 及 `management/node_addresses.py`，在 web_trust 中登记每个异机台账实例，核对 W 的 SSH 主机密钥。仅安装 Web 接收端不足以更新 W 的转发账号。保持所有登记的台账可达。
+
+- 在门户对计算节点进入维护后轮换通信及采集凭据。M 按台账实例和节点 UUID 核对各站点的采集清单。一个节点只有一条采集写入通道，重复配置会使预检失败。展示或授权范围不能证明节点实际向哪个站点写入。
+- 计算节点换 IP 时，按地址维护流程更新解析。M 校验原 SSH 主机密钥，再更新本机授权和 W 上相应转发账号的 `from=` 与节点清单。检查 `journalctl -u cube-addresses`、新来源连接和最新台账采样。
+- 轮换失败后保留 M 的 `/root/lab/rotate-cN.json` 和 W 的 `cN/secrets/writer-change.json`。恢复连接后在门户重试，先回退未提交操作。已提交但清理回执缺失时，后台会继续确认。地址更新失败时，先确认各节点与 W 均可达，再重试 `cube-addresses.service` 并复核来源。不要手动清除未完成的事务文件。

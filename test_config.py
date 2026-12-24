@@ -151,7 +151,7 @@ class ConfigTest(unittest.TestCase):
         self.render()
         root = self.target / "policy"
         seed = dict(id="c1", host="198.51.100.1", watch="1", gid=32050,
-                    dns="server1", title="Compute 1", registered=True)
+                    dns="server1", title="Compute 1", instance="186a9aae-c450-4d51-a1e2-c991f785d78e", registered=True)
         (root / "registered.json").write_text(json.dumps([seed]))
         # Import the rendered catalog in isolation from other tests and intercept SSH.
         subprocess.run([sys.executable, "-B", "-c", """

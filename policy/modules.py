@@ -5,6 +5,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
+import instances
 
 # OIDC redirect, home, administrator, needs a local policy replica.
 MANAGEMENT_HOST = ""
@@ -97,8 +98,11 @@ def descriptor(data, nodes):
         data = dict(data, title=data.get("title") or "BMC · " + ip)
     else:
         origin = address(data.get("origin"), True)
-    uid = uuid4()
-    key = kind + uid.hex[:20]
+    requested = data.get("instance")
+    uid = str(uuid4()) if requested in (None, "") else instances.canonical(requested)
+    # Internal group names are bounded. Never truncate a caller-selected UUID
+    # to derive an authorization key (two callers can share the same prefix).
+    key = kind + uuid4().hex[:20]
     row = dict(
         kind=kind,
         id=key,
@@ -200,7 +204,7 @@ def radius_secret(app):
 def credentials(app):
     if app.get("radiusIp"):
         site = radius_site()
-        result = dict(ip=app["radiusIp"], server=site["server"], port=site["port"],
+        result = dict(instance=app["instance"], ip=app["radiusIp"], server=site["server"], port=site["port"],
                       secret=radius_secret(app), administrator="H=4", kvm=True, vmedia=True)
         if app.get("published"):
             result["access_claim"] = "external_" + app["id"]
@@ -229,6 +233,7 @@ def credentials(app):
     if app.get("receiver"):
         r["receiver"] = dict(
             site=app["id"],
+            instance=app["instance"],
             bind="127.0.0.1",
             port=9444,
             logout="https://" + (MANAGEMENT_HOST or f"management{suffix}.{internal or 'internal.example.org'}") + "/edge-end",
@@ -246,6 +251,8 @@ def plan(current, data, engine):
     op = data.get("op")
     if op == "register":
         item = descriptor(data, engine.COMPUTE)
+        if any(row["instance"] == item["instance"] for row in rows):
+            raise instances.Conflict("实例 UUID 已登记，已移除的标识也不能复用")
         rows.append(item)
     else:
         item = next((a for a in rows if a["instance"] == data.get("instance")), None)
@@ -319,12 +326,15 @@ def preflight(app):
         target = urlsplit(app["origin"])
         conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=5)
         try:
+            identity = dict(client=app["id"])
+            if app["kind"] in ("ai", "overleaf"):
+                identity["instance"] = app["instance"]
             conn.request("POST", "/internal/cube-bindings",
-                         body=json.dumps(dict(client=app["id"], op="probe")),
+                         body=json.dumps(dict(identity, op="probe")),
                          headers={"Authorization": "Bearer " + secret(app, "bindings"),
                                   "Content-Type": "application/json"})
             response = conn.getresponse()
-            if response.status != 200 or json.loads(response.read(256)) != {"client": app["id"]}:
+            if response.status != 200 or json.loads(response.read(256)) != identity:
                 raise ValueError("请检查该实例的身份关联服务与凭据")
         except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
             raise ValueError("无法验证应用关联服务") from exc
@@ -332,11 +342,20 @@ def preflight(app):
             conn.close()
 
 
+def require_radius():
+    import lifecycle
+    if not lifecycle.directory({"action": "radius-ready"}).get("ok"):
+        raise ValueError("RADIUS 服务未就绪，请检查 Cube BMC")
+
+
 def manage(data, current, actor, commit):
     import engine, rollout
 
     if data.get("op") == "list":
         return dict(
+            infrastructure=instances.infrastructure(),
+            removed=[{k: i[k] for k in ("instance", "title", "kind", "origin", "id")}
+                     for i in current.get("modules", []) if i["phase"] == "removed"],
             items=[i for i in current.get("modules", []) if i["phase"] != "removed"],
             revision=current["revision"],
             busy=rollout.watermark() != current["revision"],
@@ -357,6 +376,20 @@ def manage(data, current, actor, commit):
         return credentials(item)
     if rollout.watermark() != current["revision"]:
         raise ValueError("请等待上一版策略生效")
+    if data["op"] == "register":
+        for _ in range(16):
+            try:
+                new, item = plan(current, data, engine)
+                if item.get("radiusIp"):
+                    radius_site()
+                    radius_secret(item)
+                    require_radius()
+                operation = commit(new, actor)
+                return dict(operation=operation, revision=new["revision"], instance=item["instance"])
+            except instances.Conflict:
+                if data.get("instance"):
+                    raise
+        raise instances.Conflict("无法分配实例 UUID，请重试")
     new, item = plan(current, data, engine)
     if data["op"] == "scope":
         impact = new["module_event"]["impact"]
@@ -366,12 +399,10 @@ def manage(data, current, actor, commit):
             return dict(impact=impact, ticket=ticket)
         if not hmac.compare_digest(str(data.get("ticket", "")).encode(), ticket.encode()):
             raise ValueError("请重新预览管理范围")
-    if item.get("radiusIp") and data["op"] in ("register", "enable"):
+    if item.get("radiusIp") and data["op"] == "enable":
         radius_site()
         radius_secret(item)
-        import lifecycle
-        if not lifecycle.directory({"action": "radius-ready"}).get("ok"):
-            raise ValueError("RADIUS 服务未就绪，请检查 Cube BMC")
+        require_radius()
     if data["op"]=="rekey" and item.get("receiver") and item["phase"]!="ready":
         import certificates
         certificates.request(dict(op="key-probe",id=item["id"]),actor)

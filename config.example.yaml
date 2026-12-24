@@ -1,3 +1,7 @@
+# 独立实例 UUID，留空由首次安装分配。恢复时使用原库与安装密钥。
+instances:
+  management: ""
+  portal: ""
 # 域名不带协议。生产环境可将 host_suffix 设为 ""。
 site:
   transport: dns  # dns 使用内网域名，ip 使用登记 IPv4。两端保持一致。

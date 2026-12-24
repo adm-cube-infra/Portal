@@ -76,15 +76,16 @@ def prepare(db, p, paths, nodes, transport):
     changed = {n: rows[n]["ip"] for n, ip in nodes.items() if rows[n]["ip"] != ip}
     live = {n: r for n, r in rows.items() if r["phase"] in LIVE}
     if not changed:
-        return {}, {}
+        return {}, {}, []
     require(changed.keys() <= live.keys(), "node is not enrolled or is busy")
     require(all(r["phase"] in LIVE | RETIRED for r in rows.values()), "finish node operations first")
     require(not db.execute("SELECT 1 FROM cert_events WHERE phase NOT IN "
                            "('done','failed','rolled_back') LIMIT 1").fetchone(),
             "finish credential rotation first")
-    targets = {n: nodes.get(n, r["ip"]) for n, r in rows.items()}
+    targets = {n: nodes.get(n, r["ip"]) for n, r in rows.items()
+               if r["phase"] not in ("archived", "cancelled")}
     reserved = {a["host"] for a in p.engine.BASE if "host" in a and a["id"] not in rows}
-    require(len(set(targets.values())) == len(rows) and not reserved.intersection(targets.values()),
+    require(len(set(targets.values())) == len(targets) and not reserved.intersection(targets.values()),
             "occupied IP address")
     pins, remove, checks, changes = {}, set(), [], {}
     known = p.KNOWN_HOSTS
@@ -94,6 +95,7 @@ def prepare(db, p, paths, nodes, transport):
     manifest = p.cluster / "applications.json"
     usage = json.loads(manifest.read_text()) if manifest.exists() else []
     usage_changed = False
+    writers = []
     for node in changed:
         row = live[node]
         app, old, new = row["app"], row["ip"], targets[node]
@@ -108,7 +110,7 @@ def prepare(db, p, paths, nodes, transport):
         checks.append((new, p.SSH_PORT, key))
         entry, = [a for a in apps if a["id"] == node]
         require(entry["host"] in (old, new) and entry["watch"] == app["watch"] and
-                entry["dns"] == app["dns"] and not entry.get("retired"), "node catalog mismatch")
+                entry["dns"] == app["dns"] and entry["instance"] == app["instance"] and not entry.get("retired"), "node catalog mismatch")
         entry["host"] = new
         files = paths(p, row)
         watch = files["watch"]
@@ -116,7 +118,8 @@ def prepare(db, p, paths, nodes, transport):
         records = [a for a in usage if a["id"] == node]
         if records:
             record, = records
-            require(record["host"] in (old, new), "Usage address mismatch")
+            require(record["host"] in (old, new) and record.get("instance") == app["instance"]
+                    and not record.get("retired"), "Usage identity or address mismatch")
             record["host"] = new
             usage_changed = True
         if ("usageGid" in app or row["collected"] or "stream" in row["public_keys"]
@@ -131,6 +134,7 @@ def prepare(db, p, paths, nodes, transport):
                 public = local
             stream = files["stream"]
             changes[stream] = source(stream, old, new, public or "")
+        writers.append((app, new, files["stream"] in changes))
     changes[catalog] = json.dumps(apps)
     if usage_changed:
         changes[manifest] = json.dumps(usage)
@@ -141,10 +145,10 @@ def prepare(db, p, paths, nodes, transport):
         require(path.resolve() == path, "unexpected symlink in managed paths")
     for args in checks:
         probe(*args)
-    return changed, changes
+    return changed, changes, writers
 
 
-def reconcile(storage, p, paths, nodes, transport):
+def reconcile(storage, p, paths, nodes, transport, trust=None):
     require(transport in ("dns", "ip") and isinstance(nodes, dict), "invalid node configuration")
     for node, ip in nodes.items():
         require(isinstance(node, str) and re.fullmatch("c[1-9][0-9]{0,2}", node)
@@ -153,9 +157,18 @@ def reconcile(storage, p, paths, nodes, transport):
     if not nodes:
         return {}
     before = {}
+    sent = []
     try:
         with storage.connect(named=True) as db:
-            changed, files = prepare(db, p, paths, nodes, transport)
+            changed, files, writers = prepare(db, p, paths, nodes, transport)
+            if trust:
+                # All new SSH host keys and writer inventories must pass before the first write.
+                targets = [(trust.remote_writer(db, app, local, new=new), app, new)
+                           for app, new, local in writers]
+                for site, app, new in targets:
+                    if site:
+                        sent.append((site, app, new))  # Include a potentially lost reply.
+                        trust.writer_request(site, app, "address", new=new)
             if changed:
                 # The unique inet constraint is immediate. IPv4-mapped values
                 # are private to this transaction while two nodes exchange IPs.
@@ -175,11 +188,22 @@ def reconcile(storage, p, paths, nodes, transport):
                     write(path, text.encode())
         return changed
     except BaseException:
+        errors = []
+        for site, app, new in reversed(sent):
+            try:
+                trust.writer_request(site, dict(app, host=new), "address", new=app["host"])
+            except Exception as exc:
+                errors.append(exc)
         for path, raw in reversed(before.items()):
-            if raw is None:
-                path.unlink(missing_ok=True)
-            elif path.read_bytes() != raw:
-                write(path, raw)
+            try:
+                if raw is None:
+                    path.unlink(missing_ok=True)
+                elif path.read_bytes() != raw:
+                    write(path, raw)
+            except Exception as exc:
+                errors.append(exc)
+        if errors:
+            raise RuntimeError("address rollback incomplete; retry after restoring connectivity") from errors[0]
         raise
 
 
@@ -189,6 +213,6 @@ def apply(nodes, transport):
         raise PermissionError("root required")
     if str(POLICY) not in sys.path:
         sys.path.insert(0, str(POLICY))
-    import node_change, provision, storage
+    import node_change, provision, storage, web_trust
 
-    return reconcile(storage, provision, node_change.paths, nodes, transport)
+    return reconcile(storage, provision, node_change.paths, nodes, transport, web_trust)

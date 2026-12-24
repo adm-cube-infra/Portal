@@ -1313,3 +1313,8 @@ footer {
 .impact-list article div { margin-top:7px;font-size:13px }
 .policy-impact small {display:block;margin-top:3px}
 .policy-impact [hidden] { display:none!important }
+.instance-uuid,.uuid-filter{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin:.65rem 0}
+.instance-uuid code{font-size:.85rem;overflow-wrap:anywhere;user-select:all}
+.instance-uuid button{font-size:.8rem;padding:.3rem .6rem}
+.uuid-filter input{min-width:0;flex:1 1 22rem}
+[data-instance-row][hidden]{display:none!important}

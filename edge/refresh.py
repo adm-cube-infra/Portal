@@ -112,6 +112,19 @@ def collect(state, target):
     for name in ("*-module.inc","usage-extra.inc"):
         for path in nginx.glob(name):
             add(path)
+    if not main:
+        if target["web"] == new or old == here:
+            raise ValueError("Web and management must be distinct")
+        def update_pair(path):
+            if path.is_file() and not path.is_symlink():
+                raw = path.read_bytes()
+                addresses = {old.encode(): new.encode(), here.encode(): there.encode()}
+                pattern = rb"(?<![\w.])(?:" + b"|".join(map(re.escape,addresses)) + rb")(?![\w.]|/\d)"
+                changed = re.sub(pattern, lambda m: addresses[m.group()], raw)
+                if changed != raw:
+                    updates[path] = changed
+        update_pair(LAB / "site")
+        add(nginx / "conf.d/00-cube-web.conf", here, there)
     if main:
         for path in ("site", "guard/internal.conf", "ldap/compose.yaml", "internal.template"):
             add(LAB / path)
@@ -143,7 +156,10 @@ def collect(state, target):
         kind = base.name[:-20]
         add(base/"config")
         add(nginx/"conf.d"/(app.name+".conf"), here, there)
-        for name in ("access.json","receiver.json",".env","variables.env"):
+        if not main:
+            add(nginx/"conf.d"/(app.name+"-adapter.conf"), here, there)
+            update_pair(app / ".env")
+        for name in ("access.json","receiver.json","variables.env") + ((".env",) if main else ()):
             add(app / name)
         if kind=="usage":
             app = app.parent/"cluster"
@@ -184,7 +200,7 @@ def refresh(state, hosts):
     target = {**state, **{key:resolve(value) for key,value in hosts.items()}}
     if main:
         import engine, certificates, node_addresses
-        if target["management"] in (v["host"] for v in engine.COMPUTE.values()):
+        if target["management"] in (v["host"] for v in engine.COMPUTE.values() if not v.get("retired")):
             raise ValueError("management address occupied")
     if state == target:
         if main and engine.TRANSPORT == "dns":

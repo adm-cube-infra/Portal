@@ -22,7 +22,7 @@ def mark(ident, phase):
         )
 
 
-def publish(cfg):
+def publish(cfg, *, create_policy=False):
     with storage.connect() as db:
         db.execute("SELECT pg_advisory_xact_lock(71932,5)")
         if (
@@ -30,11 +30,22 @@ def publish(cfg):
             != cfg["revision"] - 1
         ):
             raise RuntimeError("stale policy")
+        if create_policy:
+            event = cfg.get("module_event", {})
+            if event.get("op") == "register" and event.get("revision") == cfg["revision"]:
+                import instances
+                app = next(a for a in cfg["modules"] if a["instance"] == event["instance"])
+                instances.allocate(db, app["instance"], app["kind"], app["id"])
+            db.execute(
+                """INSERT INTO operations(id,action,actor,subject,revision,phase,updated)
+                   VALUES(%s,'policy',%s,'',%s,'saved',%s)""",
+                (cfg["operation"], cfg["actor"], cfg["revision"], cfg["time"]),
+            )
         db.execute(
             "INSERT INTO revisions VALUES(%s,%s)",
             (cfg["revision"], json.dumps(cfg, ensure_ascii=False)),
         )
-        if "account_event" not in cfg:
+        if not create_policy and "account_event" not in cfg:
             db.execute(
                 "UPDATE operations SET phase='saved',updated=%s WHERE id=%s",
                 (int(time.time()), cfg["operation"]),

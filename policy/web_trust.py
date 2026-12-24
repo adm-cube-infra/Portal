@@ -106,6 +106,13 @@ def site_keys(d):
         req["expected"] = digest
     else:
         expected += ":" + digest
+    if site_call(app, req, timeout=42) != expected:
+        raise ValueError("invalid receipt")
+    return dict(ok=True)
+
+
+def site_call(app, req, *, timeout):
+    site = app["id"]
     mapping = targets([app])
     if site in mapping:
         host, port = mapping[site]
@@ -123,6 +130,8 @@ def site_keys(d):
                 "-o",
                 "StrictHostKeyChecking=yes",
                 "-o",
+                "GlobalKnownHostsFile=/dev/null",
+                "-o",
                 "UserKnownHostsFile=/etc/cube-links/web-hosts",
                 "-p",
                 str(port),
@@ -135,13 +144,56 @@ def site_keys(d):
             text=True,
             check=True,
             capture_output=True,
-            timeout=42,
+            timeout=timeout,
         )
         result = json.loads(answer.stdout)
     else:
+        if req["op"] == "mysql-cert" or req.get("action", "").startswith("writer-"):
+            raise ValueError("missing remote Usage destination")
         import site_keys as receiver
 
         result = receiver.apply(req)
-    if result != expected:
-        raise ValueError("invalid receipt")
-    return dict(ok=True)
+    return result
+
+def update_usage_node(app, node, action):
+    if action not in ("detach", "restore", "retire") or app["kind"] != "usage":
+        raise ValueError("invalid Usage lifecycle operation")
+    req = dict(site=app["id"], instance=app["instance"], op="usage-node",
+               action=action, node=node["id"], node_uuid=node["instance"],
+               nonce=secrets.token_hex(16))
+    if site_call(app, req, timeout=150) != req["nonce"]:
+        raise ValueError("invalid Usage lifecycle receipt")
+
+
+def writer_request(app, node, action, **params):
+    """Route only to a pinned remote Usage site. Never fall back to the local writer."""
+    if app["kind"] != "usage" or action not in ("probe", "address", "set", "revert", "finish"):
+        raise ValueError("invalid remote writer operation")
+    req = dict(site=app["id"], instance=app["instance"], op="usage-node",
+               action="writer-" + action, node=node["id"], node_uuid=node["instance"],
+               params=dict(host=node["host"], **params), nonce=secrets.token_hex(16))
+    result = site_call(app, req, timeout=150)
+    if (not isinstance(result, dict) or result.get("nonce") != req["nonce"]
+            or type(result.get("bound")) is not bool or not result["bound"] and action != "probe"):
+        raise ValueError("invalid Usage writer receipt")
+    return result["bound"]
+
+
+def remote_writer(db, node, local, **params):
+    """Find the single collector destination separately from the Web display scope."""
+    mapping = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    cfg = json.loads(db.execute("SELECT payload FROM active_policy").fetchone()["payload"])
+    target = None
+    for app in cfg.get("modules", []):
+        if app["kind"] != "usage" or app["phase"] == "removed":
+            continue
+        if app["id"] not in mapping:
+            if app["phase"] != "ready":
+                targets([app])  # An installed local receiver must exist.
+            continue
+        site = {k: app[k] for k in ("id", "instance", "kind")}
+        if writer_request(site, node, "probe", **params):
+            if local or target:
+                raise ValueError("multiple Usage collectors for one node")
+            target = site
+    return target

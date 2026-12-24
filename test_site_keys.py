@@ -44,11 +44,14 @@ class SiteKeys(unittest.TestCase):
         (self.app / "oidc").write_text("1" * 64)
         (self.app / "slo").write_text("4" * 64)
         if kind != "usage":
+            (self.app / "instance_uuid").write_text("instance")
+            (self.app / "instance_key").write_text("c" * 64)
             (self.app / "binding").write_text(site + " " + "2" * 64)
         if kind == "ai":
             (self.app / "config.yaml").write_text(json.dumps(dict(
                 defaults=dict(oidc=dict(client_id=site, client_secret_file="/run/secrets/oidc")),
-                secret_files=dict(CUBE_SLO_TOKEN="/run/secrets/slo"))))
+                environment=dict(CUBE_INSTANCE_UUID="instance"),
+                secret_files=dict(CUBE_INSTANCE_KEY="/run/secrets/instance_key", CUBE_SLO_TOKEN="/run/secrets/slo"))))
         if kind == "usage":
             (self.app / "summary").write_text("5" * 64)
             (self.app / "bindings").write_text("2" * 64)
@@ -60,6 +63,7 @@ class SiteKeys(unittest.TestCase):
             (self.root / "cluster/variables.env").write_text("CUBE_SLO_TOKEN='" + "4"*64 + "'\n")
         if kind == "overleaf":
             (self.app / "variables.env").write_text(
+                "CUBE_INSTANCE_UUID=instance\nCUBE_INSTANCE_KEY=" + "c"*64 + "\n"
                 "OVERLEAF_OIDC_CLIENT_SECRET=" + "1"*64 + "\nCUBE_TOKEN=" + "4"*64 +
                 "\nOVERLEAF_SESSION_SECRET=" + "1"*64 + "\n")
             self.status = self.app / "status.inc"
@@ -68,11 +72,32 @@ class SiteKeys(unittest.TestCase):
                                     '") { return 401; }\n') * 2)
         self.load()
 
+    def test_remote_writer_uses_stdin_and_strict_receipt(self):
+        from uuid import uuid4
+        self.deploy("usage")
+        uid = str(uuid4())
+        self.old["instance"] = self.old["receiver"]["instance"] = uid
+        (self.app / "access.json").write_text(json.dumps(self.old))
+        params = dict(collector="b"*64)
+        request = dict(site=self.site,instance=uid,nonce="test",node="c1",node_uuid=str(uuid4()),
+                       op="usage-node",action="writer-set",params=params)
+        with patch.object(keys.subprocess, "run") as run:
+            run.return_value = SimpleNamespace(stdout=b"true")
+            self.assertEqual(keys.apply(request), dict(nonce="test",bound=True))
+            self.assertNotIn(params["collector"], " ".join(run.call_args.args[0]))
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), params)
+            run.return_value = SimpleNamespace(stdout=b"false")
+            with self.assertRaises(ValueError):
+                keys.apply(request)
+            with self.assertRaises(ValueError):
+                keys.apply(dict(request, action="shell"))
+            self.assertEqual(run.call_count, 2)
+
     def data(self, chars):
         oidc, binding, push, slo, summary = [x*64 for x in chars]
         return dict(instance="instance", client_id=self.site, client_secret=oidc,
                     binding_token=binding, summary_token=summary,
-                    receiver=dict(site=self.site, push=push, clients={self.kind: slo},
+                    receiver=dict(instance="instance", site=self.site, push=push, clients={self.kind: slo},
                                   port=9444, bind="127.0.0.1"))
 
     def load(self):
@@ -191,3 +216,13 @@ class SiteKeys(unittest.TestCase):
         keys.apply(self.install)
         self.assertEqual((self.app / "oidc").read_text(), "6"*64)
         self.assertIn("OVERLEAF_SESSION_SECRET=" + "1"*64, (self.app / "variables.env").read_text())
+
+    def test_wrong_instance_never_rotates(self):
+        for kind in ("ai", "overleaf"):
+            with self.subTest(kind=kind):
+                self.deploy(kind)
+                (self.app / "instance_uuid").write_text("wrong-instance")
+                for req in (self.req, self.install):
+                    with self.assertRaises(ValueError):
+                        keys.apply(req)
+                self.assertEqual(self.restarts, 0)

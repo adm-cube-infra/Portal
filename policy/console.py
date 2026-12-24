@@ -1,3 +1,4 @@
+from uuid import uuid4
 import os, sys, ssl, json, http.client, socketserver, socket, threading, time, hashlib
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler
@@ -181,12 +182,13 @@ def retry_native():
 def commit(cfg, actor, ident=None):
     cfg = cfg.copy()
     cfg.pop("approved", None)
-    if not ident:
-        ident = ops.begin("policy", actor, "", cfg["revision"])
+    create_policy = not ident
+    if create_policy:
+        ident = uuid4().hex
     else:
         cfg["scope"] = ["user:" + cfg["account_event"]["uuid"]]
     cfg.update(operation=ident, actor=actor, time=int(time.time()))
-    ops.publish(cfg)
+    ops.publish(cfg, create_policy=create_policy)
     wake.set()
     return ident
 

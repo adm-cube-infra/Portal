@@ -27,7 +27,7 @@ def require(ok):
 def credentials(data, site, instance, kind):
     receiver = data["receiver"]
     require(data["client_id"] == site and data["instance"] == instance)
-    require(receiver["site"] == site and set(receiver["clients"]) == {kind})
+    require(receiver["instance"] == instance and receiver["site"] == site and set(receiver["clients"]) == {kind})
     keys = dict(oidc=data["client_secret"], binding=data["binding_token"],
                 push=receiver["push"], slo=receiver["clients"][kind])
     if kind == "usage":
@@ -65,7 +65,10 @@ def deployment(app, base, kind):
             mounts["sharelatex"] = {}
             status = Path((base / "status-path").read_text().strip())
             require(status.is_absolute())
-        mounts["bindings"] = {"/run/binding": app / "binding"}
+        mounts["bindings"] = {"/run/binding": app / "binding", "/run/instance_uuid": app / "instance_uuid",
+                              "/run/instance_key": app / "instance_key"}
+        if kind == "ai":
+            mounts["ai"]["/run/secrets/instance_key"] = app / "instance_key"
     return project, plain, env, mounts, status
 
 
@@ -80,6 +83,30 @@ def apply(req):
     original = access.read_bytes()
     old = json.loads(original)
     before = credentials(old, site, req["instance"], kind)
+    if req["op"] == "mysql-cert":
+        require(kind == "usage" and not access.is_symlink())
+        cfg = json.loads((base / "config").read_text())
+        require(cfg["site"] == site and cfg["instance"] == req["instance"])
+        import mysql_tls
+        return mysql_tls.handle(app.parent / "cluster", base, req)
+    if req["op"] == "usage-node":
+        writer = req["action"] in ("writer-probe", "writer-address", "writer-set",
+                                   "writer-revert", "writer-finish")
+        require(kind == "usage" and (writer or req["action"] in ("detach", "restore", "retire")))
+        require(re.fullmatch("c[1-9][0-9]{0,2}", req["node"]))
+        require(re.fullmatch("[0-9a-f-]{36}", req["node_uuid"]))
+        require(re.fullmatch("[0-9a-f-]{36}", req["instance"]))
+        proc = subprocess.run(
+            ["python3", "scripts/node_lifecycle.py", req["action"], req["node"],
+             req["node_uuid"], req["instance"]],
+            input=json.dumps(req["params"]).encode() if writer else None,
+            cwd=app.parent / "cluster", check=True, capture_output=True, timeout=135,
+        )
+        if writer:
+            bound = json.loads(proc.stdout)
+            require(type(bound) is bool and (bound or req["action"] == "writer-probe"))
+            return dict(nonce=req["nonce"], bound=bound)
+        return req["nonce"]
     probe = req["op"] == "key-probe"
     require(probe or req["op"] == "key-install")
     if probe and "expected" in req:
@@ -107,7 +134,7 @@ def apply(req):
         return after[purpose]
 
     def update_receiver(data):
-        require(data["site"] == site and data["bind"] == "127.0.0.1" and set(data["clients"]) == {kind})
+        require(data.get("instance") == req["instance"] and data["site"] == site and data["bind"] == "127.0.0.1" and set(data["clients"]) == {kind})
         data["push"] = value(data["push"], "push")
         data["clients"][kind] = value(data["clients"][kind], "slo")
 
@@ -116,12 +143,18 @@ def apply(req):
             updates[path] = json.dumps(obj).encode()
 
     require(not access.is_symlink())
+    if kind in ("ai", "overleaf"):
+        require(read(app / "instance_uuid").strip() == req["instance"])
+        instance_key = read(app / "instance_key").strip()
+        require(re.fullmatch("[a-f0-9]{64}", instance_key))
     if kind == "ai":
         import yaml
         try:
             config = yaml.safe_load((app / "config.yaml").read_bytes())
         except yaml.YAMLError:
             raise ValueError("invalid AI configuration") from None
+        require(config["environment"]["CUBE_INSTANCE_UUID"] == req["instance"])
+        require(config["secret_files"]["CUBE_INSTANCE_KEY"] == "/run/secrets/instance_key")
         oidc = config["defaults"]["oidc"]
         require(oidc["client_id"] == site and oidc["client_secret_file"] == "/run/secrets/oidc")
         require(config["secret_files"]["CUBE_SLO_TOKEN"] == "/run/secrets/slo")
@@ -144,6 +177,9 @@ def apply(req):
     if env:
         path = project / "variables.env"
         text = read(path)
+        if kind == "overleaf":
+            for k, v in (("CUBE_INSTANCE_UUID", req["instance"]), ("CUBE_INSTANCE_KEY", instance_key)):
+                require(re.findall(rf"(?m)^{k}=(.*)$", text) == [v])
         for name, purpose in env.items():
             pattern = re.compile(rf"""(?m)^({name}=(['"]?))({TOKEN})(\2)$""")
             require(len(re.findall(rf"(?m)^{name}=", text)) == 1)
@@ -184,6 +220,8 @@ def apply(req):
                     values["CUBE_CLIENT"] = site
                 elif kind == "overleaf":
                     values["OVERLEAF_OIDC_CLIENT_ID"] = site
+                    values["CUBE_INSTANCE_UUID"] = req["instance"]
+                    values["CUBE_INSTANCE_KEY"] = instance_key
                 else:
                     values["CUBE_CONFIG"] = "/etc/cube-ai.yaml"
                 for name, expected in values.items():

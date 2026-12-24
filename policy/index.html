@@ -93,6 +93,7 @@
     <div class="bar"><strong>IAM · 统一认证 · 管理节点</strong><button id="module-compute">计算节点接入</button><button id="module-bmc" type="button">BMC 接入</button></div>
     <form id="module-add">
       <label>类型<select name="kind"><option value="ai">Cube AI</option><option value="usage">Cube Usage</option><option value="overleaf">Overleaf</option><option value="oidc">通用 OIDC</option><option value="bmc">BMC</option></select></label>
+      <label>实例 UUID（选填）<input name="instance" maxlength="36" autocomplete="off" spellcheck="false" placeholder="留空自动分配"></label>
       <label>应用名称<input name="title" maxlength="60" required></label>
       <label data-for="bmc" hidden>BMC IPv4 地址<input name="ip" required placeholder="192.0.2.20" disabled></label>
       <label data-for="ai usage overleaf oidc">内网入口<input name="origin" type="url" required placeholder="https://app.example.edu"></label>
@@ -111,7 +112,8 @@
       <p>在设备的 RADIUS 认证页保存以上配置，保留本地应急账号。撤权后新登录会被拒绝，已建立的会话需在设备端结束。</p>
       <button type="button" id="radius-enable">已在设备保存，启用 BMC</button>
     </section>
-    <pre id="module-config" hidden></pre><div id="module-list"></div>
+    <div id="registered-instance" role="status"></div><pre id="module-config" hidden></pre><label class="uuid-filter">查找服务<input id="module-list-query" type="search" placeholder="输入完整 UUID" spellcheck="false"></label>
+    <p id="module-list-empty" hidden>未找到匹配的服务</p><div id="module-list"></div>
   </dialog>
   <dialog id="bindings"></dialog>
   <dialog id="nodes-dialog">
@@ -119,14 +121,16 @@
     <p id="node-dns-hint" hidden>登记前，请在内网 DNS 或管理节点的 hosts 中配置 <code id="node-next-dns"></code>，使其只解析到下方填写的内网 IPv4。</p>
     <form id="nodes-register" aria-describedby="node-dns-hint">
       <label>节点名称<input name="title" required maxlength="32" placeholder="计算节点 3"></label>
+      <label>实例 UUID（选填）<input name="instance" maxlength="36" autocomplete="off" spellcheck="false" placeholder="留空自动分配"></label>
       <label>内网 IPv4<input name="ip" required placeholder="192.0.2.126"></label>
       <button disabled>登记节点</button>
     </form>
     <p role="status" id="node-occupant"></p>
     <div id="join-code" hidden><h3>在节点上以 root 执行</h3>
-      <pre>python3 -c 'import urllib.request as u;u.urlretrieve("https://portal-test.internal.example.org/join/install.py","/root/cube-join.py")' &amp;&amp; python3 /root/cube-join.py</pre>
+      <div id="join-instance"></div><pre>python3 -c 'import urllib.request as u;u.urlretrieve("https://portal-test.internal.example.org/join/install.py","/root/cube-join.py")' &amp;&amp; python3 /root/cube-join.py --enroll --instance <span id="join-uid"></span></pre>
       <label>一次性令牌 · 20 分钟有效<input readonly id="join-token"></label></div>
-    <p role="status" id="node-error"></p><div id="node-cards"></div><details><summary>接入记录</summary><div id="node-events"></div></details>
+    <p role="status" id="node-error"></p><label class="uuid-filter">查找节点<input id="node-cards-query" type="search" placeholder="输入完整 UUID" spellcheck="false"></label>
+    <p id="node-cards-empty" hidden>未找到匹配的节点</p><div id="node-cards"></div><details><summary>接入记录</summary><div id="node-events"></div></details>
   </dialog>
   <main hidden>
     <div class="bar">

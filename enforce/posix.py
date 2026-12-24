@@ -131,6 +131,9 @@ tmp.write_text(
                 {
                     **{k: a[k] for k in ("id", "instance", "kind", "receiver", "phase", "origin")},
                     "keyRef": a.get("keyRef", a["instance"]),
+                    "node_uuids": {n: engine.COMPUTE[n]["instance"]
+                                   for n in engine.USAGE_SCOPES.get(a["id"], {})
+                                   if not engine.COMPUTE[n].get("retired")},
                     "sources": sorted(n for n in engine.USAGE_SCOPES.get(a["id"], {})
                                       if not engine.COMPUTE[n].get("retired"))
                 }

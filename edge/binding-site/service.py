@@ -7,8 +7,22 @@ from pathlib import Path
 from uuid import UUID
 
 
-def check(d, client):
-    if d.get("client") != client or d.get("node") is not None:
+class Instance:
+    def __init__(self, root=Path("/run")):
+        self.uuid = (root / "instance_uuid").read_text().strip()
+        key = (root / "instance_key").read_text().strip()
+        uid = UUID(self.uuid)
+        if not uid.int or str(uid) != self.uuid or not re.fullmatch(r"[0-9a-f]{64}", key):
+            raise ValueError("invalid instance credentials")
+        self._proof = hmac.digest(bytes.fromhex(key), self.uuid.encode(), "sha256").hex()
+
+    def verify(self, uid, proof):
+        if uid != self.uuid or not isinstance(proof, str) or not hmac.compare_digest(self._proof, proof):
+            raise ValueError("application database identity mismatch")
+
+
+def check(d, client, instance):
+    if d.get("client") != client or d.get("node") is not None or d.get("instance") != instance:
         raise ValueError()
     op = d["op"]
     if op == "lookup" and str(UUID(d["uid"])) == d["uid"]:
@@ -57,7 +71,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 65536:
                 raise ValueError()
             data = json.loads(self.rfile.read(size))
-            check(data, self.server.client)
+            check(data, self.server.client, self.server.instance.uuid)
         except (ValueError, TypeError, AttributeError, KeyError):
             return self.send_error(400)
         try:
@@ -65,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.dumps(dict(login=self.server.adapter.lookup(data["uid"]))).encode()
             elif data["op"] == "probe":
                 self.server.adapter.probe()
-                body = json.dumps(dict(client=self.server.client)).encode()
+                body = json.dumps(dict(client=self.server.client, instance=self.server.instance.uuid)).encode()
             else:
                 body = json.dumps(self.server.adapter.handle(data)).encode()
         except Exception as exc:
@@ -90,5 +104,6 @@ if __name__ == "__main__":
     server = HTTPServer(("", 8080), Handler)
     server.client = client
     server.auth = ("Bearer " + key).encode()
-    server.adapter = Adapter()
+    server.instance = Instance()
+    server.adapter = Adapter(server.instance)
     server.serve_forever()

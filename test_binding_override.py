@@ -2,6 +2,8 @@
 
 import importlib.util
 import os
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -47,3 +49,39 @@ class MappingTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not visible"):
             self.apply()
         self.assertEqual(self.commands.call_args_list.count(self.restart), 1)
+
+
+class BindingIsolation(unittest.TestCase):
+    def test_stale_overrides_and_journals(self):
+        from policy.nodeproof import verify_overrides
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            row = "alice@cube::4101:4101::/home/lin::".split(":")
+            overrides = {"alice": row, "unrelated": row}
+            def check():
+                verify_overrides(root, "one", overrides, ["alice"])
+            with self.assertRaises(ValueError):
+                check()
+            original = dict(name="alice", uid="4101", gid="4101", home="/home/lin",
+                            state="bound", instance="one")
+            path = root / "4101.json"
+            path.write_text(json.dumps(original))
+            check()
+            self.assertIn("unrelated", overrides)
+            path.write_text(json.dumps(dict(original, instance="two")))
+            with self.assertRaises(ValueError):
+                check()
+            path.write_text(json.dumps(original))
+            row[2] = "4102"
+            with self.assertRaises(ValueError):
+                check()
+            undo = root / "undo"
+            undo.write_text(json.dumps(dict(name="alice", instance="two")))
+            with self.assertRaises(ValueError):
+                check()
+            undo.write_text(json.dumps(dict(name="alice", instance="one")))
+            check()
+            undo.unlink()
+            del overrides["alice"]
+            with self.assertRaises(ValueError):
+                check()

@@ -41,7 +41,8 @@ def adapter(d):
         try:
             conn.request(
                 "POST", "/internal/cube-bindings",
-                body=json.dumps(dict(d, client=client, node=node)).encode(),
+                body=json.dumps(dict(d, client=client, node=node, instance=site["instance"],
+                    **({"node_uuid": catalog.COMPUTE[node]["instance"]} if node else {}))).encode(),
                 headers={"Authorization": "Bearer " + modules.secret(site, "bindings"),
                          "Content-Type": "application/json"},
             )
@@ -73,7 +74,7 @@ def adapter(d):
                 "root@" + host,
                 "cube-links",
             ],
-            d,
+            dict(d, instance=catalog.COMPUTE[app]["instance"]),
         )
     raise ValueError()
 

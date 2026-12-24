@@ -62,12 +62,12 @@ def verify(content, hosts):
 def main():
     if os.environ.get("SSH_ORIGINAL_COMMAND") != "cube-web-trust":
         raise PermissionError()
-    req = json.loads(sys.stdin.buffer.read(20000))
+    req = json.loads(sys.stdin.buffer.read(65536))
     site = req["site"]
     if not re.fullmatch("(ai|usage|overleaf)[a-f0-9]{20}", site):
         raise ValueError()
     base = Path("/etc/cube-edge") / site
-    if req["op"] in ("key-probe","key-install"):
+    if req["op"] in ("key-probe","key-install","usage-node","mysql-cert"):
         sys.path.insert(0,"/usr/local/lib/cube-policy")
         import site_keys
         with (base / "web-lock").open("a") as lock:

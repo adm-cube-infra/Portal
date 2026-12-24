@@ -32,7 +32,7 @@ class Addresses(unittest.TestCase):
         for i in (1, 2):
             name, ip = f"c{i}", f"192.0.2.{i+10}"
             key = "ssh-ed25519 " + str(i)*68
-            app = dict(id=name, host=ip, watch=str(i), dns=f"server{i}", gid=1000+i)
+            app = dict(id=name, instance="node-"+name, host=ip, watch=str(i), dns=f"server{i}", gid=1000+i)
             self.rows.append(dict(id=name, app=app, ip=ip, phase="active",
                                   public_keys=dict(host=key, watch=key), collected=False))
             files = self.files[name] = {k: self.lab / (name+k) for k in
@@ -74,7 +74,7 @@ class Addresses(unittest.TestCase):
         return {p: (p.read_bytes(), p.stat().st_mode) for p in self.lab.rglob("*") if p.is_file()}
 
     def usage(self):
-        self.manifest.write_text(json.dumps([dict(id="c1", host="192.0.2.11", usageGid=32080)]))
+        self.manifest.write_text(json.dumps([dict(id="c1", instance="node-c1", host="192.0.2.11", usageGid=32080)]))
         f = self.files["c1"]
         key = "ssh-ed25519 " + "A"*68
         f["stream"].write_text('from="192.0.2.11",restrict,port-forwarding,command="live" ' + key + "\n")
@@ -86,7 +86,7 @@ class Addresses(unittest.TestCase):
         self.assertEqual(self.apply({"c1": "192.0.2.14"}), {"c1": "192.0.2.11"})
         addr.probe.assert_called_once_with("192.0.2.14", 2222, self.rows[0]["public_keys"]["host"])
         self.assertEqual(json.loads(self.manifest.read_text())[0],
-                         dict(id="c1", host="192.0.2.14", usageGid=32080))
+                         dict(id="c1", instance="node-c1", host="192.0.2.14", usageGid=32080))
         self.assertEqual(json.loads(self.catalog.read_text())[0],
                          dict(self.rows[0]["app"], host="192.0.2.14"))
         self.assertEqual(self.files["c1"]["collector"].read_text(), "synthetic")
@@ -140,6 +140,32 @@ class Addresses(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.apply({"c1": "192.0.2.14"})
         self.assertFalse(self.ops)
+
+    def test_remote_usage_updates_after_pinned_probe_and_rolls_back(self):
+        original = self.snapshot()
+        app = self.rows[0]["app"]
+        destination = "192.0.2.14"
+        for fault in ("commit", "lost-reply", None):
+            with self.subTest(fault=fault):
+                trust = Mock()
+                site = trust.remote_writer.return_value
+                self.fail_commit = fault == "commit"
+                if fault == "lost-reply":
+                    trust.writer_request.side_effect = [TimeoutError, True]
+                def apply():
+                    return addr.reconcile(self.storage, self.p, lambda p, row: self.files[row["id"]],
+                                          {"c1": destination}, "dns", trust)
+                if fault:
+                    with self.assertRaises((RuntimeError, TimeoutError)):
+                        apply()
+                    self.assertEqual(self.snapshot(), original)
+                    trust.writer_request.assert_called_with(
+                        site, dict(app, host=destination), "address", new=app["host"])
+                else:
+                    self.assertEqual(apply(), {"c1": app["host"]})
+                    trust.writer_request.assert_called_once_with(site, app, "address", new=destination)
+                trust.remote_writer.assert_called_once_with(self.db, app, False, new=destination)
+                self.assertFalse(self.files["c1"]["stream"].exists())
 
     def test_write_failure_restores_already_changed_files(self):
         self.usage()
@@ -200,6 +226,8 @@ class EnrollmentDNS(unittest.TestCase):
         self.addCleanup(resolver.stop)
 
     def query(self, sql, args=None):
+        if sql.startswith("INSERT INTO cube_instances"):
+            return SimpleNamespace(fetchone=lambda: (args[0],))
         if sql.startswith("SELECT 1 FROM enrolled"):
             return SimpleNamespace(fetchone=lambda: None)
         if "FROM enrolled" in sql:

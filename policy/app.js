@@ -1134,7 +1134,26 @@ $("#directory-export").onclick = async (e) => {
   }
 };
 
-const nodeLabels={new:"待接入",cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",rotate:"等待轮换凭据",update:"等待更新组件"};
+function uuidLine(id){
+  return '<div class="instance-uuid"><code>UUID · '+esc(id)+'</code><button type="button" data-copy-uuid="'+esc(id)+'">复制 UUID</button></div>';
+}
+function filterInstances(id){
+  const q=$("#"+id+"-query").value.trim().toLowerCase();
+  const rows=Array.from($("#"+id).querySelectorAll("[data-instance-row]"));
+  for(const el of rows)el.hidden=!!q && el.dataset.instanceRow!==q;
+  $("#"+id+"-empty").hidden=!q||rows.some(el=>!el.hidden);
+}
+for(const id of ["module-list","node-cards"]){
+  $("#"+id+"-query").oninput=()=>filterInstances(id);
+}
+document.addEventListener("click",async event=>{
+  const btn=event.target.closest("[data-copy-uuid]");
+  if(!btn)return;
+  try{await navigator.clipboard.writeText(btn.dataset.copyUuid);btn.textContent="已复制"}
+  catch{btn.textContent="请手动复制"}
+  setTimeout(()=>btn.textContent="复制 UUID",1800);
+});
+const nodeLabels={archiving:"归档中",new:"待接入",cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",rotate:"等待轮换凭据",update:"等待更新组件"};
 const nodeOps={cancel:"取消本次接入",publish:"开通外网 SSH",unpublish:"撤下外网 SSH",ticket:"重新签发令牌",enable:"确认启用",maintain:"进入维护",disable:"停用",detach:"解除接入",archive:"归档",retry:"重试",rotate:"轮换通信与采集凭据",update:"更新组件"};
 let nodePoll,nodeBusy=false;
 async function nodes(data={op:"list"}) {
@@ -1157,6 +1176,9 @@ async function nodes(data={op:"list"}) {
     if(out.token){
       $("#join-code").hidden=false;
       $("#join-token").value=out.token;
+      $("#join-instance").innerHTML=uuidLine(out.instance);
+      $("#join-uid").textContent=out.instance;
+      $("#node-cards-query").value="";
       $("#join-code").dataset.node=out.id;
       $("#nodes-register").reset();
     }
@@ -1171,15 +1193,16 @@ async function nodes(data={op:"list"}) {
       current.title+" · "+nodeLabels[current.phase]+"，完成后可接入下一台。":"";
     for(const input of $("#nodes-register").querySelectorAll("input"))input.disabled=!!occupant;
     $("#node-cards").innerHTML=items.map(r=>{
-      const ops=({new:["ticket"],cancelled:["ticket"],publish:["unpublish"],ticket:["ticket"],failed:/^(enable|disable|maintain|detaching|rotate|publish|unpublish) \//.test(r.detail)?["retry"]:["retry","ticket"],ready:["enable","disable"],active:["maintain","disable"],maintenance:["enable","disable","rotate","update"],disabled:["enable","detach"],detached:["archive","ticket"],archived:["ticket"]})[r.phase]||[];
+      const ops=({new:["ticket"],cancelled:[],publish:["unpublish"],ticket:["ticket"],failed:/^(enable|disable|maintain|detaching|archiving|rotate|publish|unpublish) \//.test(r.detail)?["retry"]:["retry","ticket"],ready:["enable","disable"],active:["maintain","disable"],maintenance:["enable","disable","rotate","update"],disabled:["enable","detach"],detached:["archive","ticket"],archived:[]})[r.phase]||[];
       if(r.canCancel)ops.push("cancel");
       if(r.phase==="active")ops.push(r.wan?"unpublish":"publish");
       if(r.wan&&(r.phase==="maintenance"||(r.phase==="failed"&&r.detail.startsWith("publish / "))))ops.push("unpublish");
       const hint = r.phase==="ticket"&&!r.valid?(r.detail||"令牌已过期，请重新签发"):({prepared:"在节点继续执行 python3 /root/cube-join.py",update:"在节点执行安装命令更新组件",installing:"如执行中断，在节点重新运行安装命令"})[r.phase]||"";
-      return '<section><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong><p>'+esc(r.ip)+(r.internalDns?" · "+esc(r.internalDns):"")+(r.wan?" · "+esc(r.dns)+"-test.external.example.org":"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
+      return '<section data-instance-row="'+esc(r.instance)+'"><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong>'+uuidLine(r.instance)+'<p>'+esc(r.ip)+(r.internalDns?" · "+esc(r.internalDns):"")+(r.wan?" · "+esc(r.dns)+"-test.external.example.org":"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
         (r.hostFingerprint?'<p>SSH 主机指纹（ED25519） <code style="overflow-wrap:anywhere">'+esc(r.hostFingerprint)+'</code></p>':'')+
         ops.map(op=>'<button type="button" data-ip="'+esc(r.ip)+'" data-dns="'+esc(r.dns)+'" data-node="'+esc(r.id)+'" data-epoch="'+r.epoch+'" data-op="'+op+'" '+(blocked||(occupant&&r.id!==occupant&&joinOps.includes(op))?'disabled':'')+'>'+(op==='cancel'&&r.phase==='cancel_failed'?'重试撤销':(op==="ticket"&&r.phase==="new"?"签发令牌":nodeOps[op]))+'</button>').join("")+'</section>';
     }).join("")||"暂无计算节点";
+    filterInstances("node-cards");
     $("#node-events").innerHTML=events.map(x=>'<p>'+esc([x.stamp,x.node,x.actor,nodeLabels[x.phase],x.detail].join(' · '))+'</p>').join("");
     if(!items.some(x=>x.phase==="ticket"&&x.valid&&x.id===$("#join-code").dataset.node)){$("#join-code").hidden=true;$("#join-token").value=""}
   }catch(e){$("#nodes-register button").disabled=true;$("#node-cards").replaceChildren();$("#node-error").textContent=e.message}
@@ -1189,7 +1212,7 @@ async function nodes(data={op:"list"}) {
     if($("#nodes-dialog").open)nodePoll=setTimeout(()=>nodes(),3500);
   }
 }
-$("#nodes-open").onclick=()=>{$("#nodes-dialog").showModal();nodes()};
+$("#nodes-open").onclick=()=>{$("#node-cards-query").value="";$("#nodes-dialog").showModal();nodes()};
 $("#nodes-close").onclick=()=>$("#nodes-dialog").close();
 $("#nodes-dialog").onclose=()=>{clearTimeout(nodePoll);$("#join-token").value="";$("#join-code").hidden=true};
 $("#nodes-register").onsubmit=e=>{e.preventDefault();if(blocked||$("#nodes-register button").disabled)return;nodes({op:"register",...Object.fromEntries(new FormData(e.target))})};
@@ -1226,7 +1249,7 @@ $("#node-cards").onclick=e=>{
   function showRadius(result,instance){
     const item=catalog.items.find(x=>x.instance===instance);
     $("#radius-device").textContent=item.title+" · "+result.ip;
-    const rows=[["认证方式","RADIUS"],["服务器地址",result.server],["UDP 端口",String(result.port)],
+    const rows=[["实例 UUID",result.instance],["认证方式","RADIUS"],["服务器地址",result.server],["UDP 端口",String(result.port)],
       ["管理员",result.administrator+" · 保留默认角色映射"],["KVM / VMedia","均启用"]];
     if(result.access_claim) rows.push(["Access 声明",result.access_claim]);
     $("#radius-fields").innerHTML=rows.map(([k,v])=>"<dt>"+esc(k)+"</dt><dd>"+esc(v)+"</dd>").join("");
@@ -1262,10 +1285,14 @@ $("#node-cards").onclick=e=>{
       const pending=catalog.busy||blocked;
       notice(pending?"策略同步中 · 版本 "+catalog.revision:"已生效 · 版本 "+catalog.revision);
       form.querySelector("button").disabled=pending;
-      list.innerHTML=catalog.items.map(item=>{
+      function summary(row,state){
+        return '<section data-instance-row="'+esc(row.instance)+'"><div class="bar"><strong>'+esc(row.title)+'</strong><span>'+state+'</span></div><p>'+esc(row.origin||row.id)+'</p>'+uuidLine(row.instance)+'</section>';
+      }
+      list.innerHTML=catalog.infrastructure.map(x=>summary(x,"基础设施")).join("")+catalog.items.map(item=>{
         const opts={ready:["enable","remove"],active:["maintain","disable"],maintenance:["enable","disable"],disabled:["enable","remove"]}[item.phase];
-        return '<section><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p><small>'+esc(item.instance)+'</small><div class="module-buttons">'+[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename",...(item.phase!=="active"?["rekey"]:[]),...(item.kind==="usage"&&["ready","active"].includes(item.phase)?["scope"]:[]),...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
-      }).join("") || '<p>尚未接入业务应用</p>';
+        return '<section data-instance-row="'+esc(item.instance)+'"><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p>'+uuidLine(item.instance)+'<div class="module-buttons">'+[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename",...(item.phase!=="active"?["rekey"]:[]),...(item.kind==="usage"&&["ready","active"].includes(item.phase)?["scope"]:[]),...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
+      }).join("")+catalog.removed.map(x=>summary(x,"已移除")).join("");
+      filterInstances("module-list");
       if(pending)timer=setTimeout(render,1600);
       else if(pendingDevice){
         const instance=pendingDevice;
@@ -1307,6 +1334,8 @@ $("#node-cards").onclick=e=>{
         return;
       }
       if(data.op==="register"){
+        $("#module-list-query").value="";
+        $("#registered-instance").innerHTML="已登记"+uuidLine(result.instance);
         if(dialog.open && data.kind==="bmc")pendingDevice=result.instance;
         form.reset();fields();
       }
@@ -1358,6 +1387,8 @@ $("#node-cards").onclick=e=>{
     // Discard actions from the previous catalog before fetching its current revision.
     catalog=null;
     list.replaceChildren();
+    $("#module-list-query").value="";
+    $("#registered-instance").replaceChildren();
     dialog.showModal();fields();render();
   };
   $("#module-close").onclick=()=>dialog.close();
@@ -1393,22 +1424,24 @@ $("#node-cards").onclick=e=>{
       const data=await api({op:"list"});
       if (round!==generation||!dialog.open)return;
       items=data.items; busy=data.busy;
+      const targetLabel=id=>items.find(c=>c.id===id)?.label||id;
       const latest=data.events.find(e=>e.action==="rotate");
-      info.textContent=latest ? "最近轮换 · "+latest.target+" · "+stage[latest.phase] : "";
+      info.textContent=latest ? "最近轮换 · "+targetLabel(latest.target)+" · "+stage[latest.phase] : "";
       $("#cert-receipts div").innerHTML=[
         ...(data.overlap||[]).map(x=>`<p>${esc(x.slug)} · 旧公钥保留至 ${esc(new Date(x.until_at).toLocaleString())}</p>`),
         ...(data.checks||[]).map(x=>`<p>${esc(x.target)} · ${esc(({probe:"异机预检",stage:"双根信任",commit:"新根确认",restore:"旧根恢复"})[x.check_name]||x.check_name)} · ${esc(x.detail)}</p>`)
       ].join("")||"暂无回执";
       list.innerHTML=items.map((c,k)=>{
         const days=Math.ceil((Date.parse(c.end)-Date.now())/86400000);
-        if (c.error) return `<article><h3>${esc(c.label)}</h3>${esc(c.error)}</article>`;
+        const where=c.instance?`<p>异机 · <code>${esc(c.instance)}</code></p>`:"";
+        if (c.error) return `<article><h3>${esc(c.label)}</h3>${where}${esc(c.error)}</article>`;
         if(c.credential)return `<article data-index="${k}" data-credential="${esc(c.id)}"><h3>${esc(c.label)}</h3><p>${esc(c.issuer)}</p><details><summary>凭据指纹</summary><code>${esc(c.fp)}</code></details><div class="cert-actions">${Object.entries({rotate:"轮换","view-key":"查看凭据","download-key":"下载凭据"}).map(([name,label])=>`<button data-action="${name}" ${busy?'disabled':''}>${label}</button>`).join("")}</div></article>`;
         return `<article data-index="${k}"><h3>${esc(c.label)} <small class="${days<=180?'due':''}">${days<=0?'已过期':days+' 天'}</small></h3>
-          <p>${date(c.start)} — ${date(c.end)}</p>
+          ${where}<p>${date(c.start)} — ${date(c.end)}</p>
           <details><summary>签发者与指纹</summary><p>${esc(c.issuer)}</p><code>${esc(c.fp)}</code></details>
           <div class="cert-actions">${Object.entries(actions).map(([name,label])=>`<button data-action="${name}" ${busy?'disabled':''}>${label}</button>`).join("")}</div></article>`;
       }).join("");
-      dialog.querySelector("details:last-child > div").innerHTML=data.events.map(e=>`<p>${esc(e.at.slice(0,19))} · ${esc(e.actor)} · ${esc(e.target)} · ${actions[e.action]} · ${stage[e.phase]}</p>`).join("");
+      dialog.querySelector("details:last-child > div").innerHTML=data.events.map(e=>`<p>${esc(e.at.slice(0,19))} · ${esc(e.actor)} · ${esc(targetLabel(e.target))} · ${actions[e.action]} · ${stage[e.phase]}</p>`).join("");
       if (busy) timer=setTimeout(load,2200);
     }catch(e){info.textContent=e.message;if(busy&&dialog.open)timer=setTimeout(load,3500)}
   }
@@ -1428,7 +1461,7 @@ $("#node-cards").onclick=e=>{
     const round=generation;
     if(op==="rotate"){
       const scope=c.credential?"将更新 "+c.issuer+" 并重新加载相关服务，连接可能短暂中断。":c.id==="ca"?"将更换内部 CA 和 TLS，并分发到所有计算节点。已登记的异机 Web 服务会同步更新，连接可能短暂中断。":
-        c.id.startsWith("mysql")?"将一起更换 MySQL CA、服务端及客户端证书。":
+        c.id.startsWith("mysql")?(c.instance?"仅轮换台账实例 "+c.instance+" 的 MySQL CA、服务端和客户端证书。":"将一起更换本机 MySQL CA、服务端及客户端证书。"):
         c.id==="tls"?"将重载 Nginx 与 LDAPS。":c.id==="oidc"?"将预发布新公钥并保留旧公钥至过渡期结束。":"签名密钥将更换，已有令牌可能失效。";
       if(!confirm(c.label+"\n"+scope+"\n确认轮换？"))return;
       busy=true;

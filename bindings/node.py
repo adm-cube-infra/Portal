@@ -159,6 +159,7 @@ def finish():
 
 def rollback():
     j = json.loads(journal.read_text())
+    check_instance(j.get("instance"))
     name, uid = j["name"], j["uid"]
     previous = j["account"]
     current = [x for x in (passwd("files", n) for n in j["names"]) if x]
@@ -313,7 +314,15 @@ def override(name, uid, gid, home):
             raise RuntimeError("SSSD mapping not visible")
 
 
+def check_instance(requested):
+    instance = Path("/etc/cube-node-uuid").read_text().strip()
+    if (not instance or instance != requested or
+            (root / "instance").read_text().strip() != instance):
+        raise ValueError("node UUID mismatch")
+
+
 def run(d):
+    check_instance(d.get("instance"))
     if d.get("op") == "recover":
         return dict(ready=True)
     name = d["name"]
@@ -332,6 +341,9 @@ def run(d):
             s.split(":") for s in call("sss_override", "user-find").stdout.splitlines()
         )
     }
+    sys.path.insert(0, "/usr/local/lib/cube-node")
+    from nodeproof import verify_overrides
+    verify_overrides(root, d["instance"], existing, [name])
     reserved = {v[2] for v in existing.values()}
     rows = []
     for line in Path("/etc/passwd").read_text().splitlines():
@@ -482,6 +494,7 @@ def run(d):
             state="pending",
         )
 
+    r["instance"] = d["instance"]
     r["subject"] = d["uid"]
     login = local if name != local else "local" + uid
     if source != "free" and (
@@ -562,6 +575,7 @@ def run(d):
     if op == "restore":
         names.add(login)
     before = dict(
+        instance=d["instance"],
         name=name,
         uid=uid,
         gid=r["gid"],
@@ -592,6 +606,7 @@ def node_keys(d, atomic):
     tmp = root / "keys"
     staging = root / "keys.staging"
     node = Path("/etc/cube-node").read_text().strip()
+    check_instance(d.get("instance"))
     if d["node"] != node:
         raise ValueError("node mismatch")
     op = d["op"]
@@ -756,6 +771,7 @@ if __name__ == "__main__":
             if not recover and os.environ.get("SSH_ORIGINAL_COMMAND") != "cube-links":
                 raise PermissionError()
             if journal.exists():
+                check_instance((root / "instance").read_text().strip())
                 rollback()
             if not recover:
                 print(json.dumps(run(json.load(sys.stdin))))

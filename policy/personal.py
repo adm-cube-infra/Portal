@@ -72,7 +72,8 @@ def node_api(header, data, get, roster):
     if node in e.NODES and e.BY_ID[node].get("registered"):
         key = storage.scalar("SELECT client FROM enrolled WHERE id=%s", (node,))
         if (
-            not key
+            data.get("instance") != e.BY_ID[node]["instance"]
+            or not key
             or not header.startswith("Bearer ")
             or not hmac.compare_digest(
                 hashlib.sha256(header[7:].encode()).hexdigest(), key
@@ -218,7 +219,7 @@ def handle(route, data, actor, get, config):
             conn.request(
                 "POST",
                 "/internal/cube-bindings" if linked else "/internal/personal-usage",
-                json.dumps(dict(op="lookup", client=key, uid=subject) if linked else dict(subject=subject)),
+                json.dumps(dict(op="lookup", client=key, uid=subject, instance=app["instance"]) if linked else dict(subject=subject)),
                 {
                     "Authorization": "Bearer " + token,
                     "Content-Type": "application/json",

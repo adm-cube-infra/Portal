@@ -219,6 +219,7 @@ class Instances(unittest.TestCase):
             dict(web={"u": results}, revision=2, run=23),
             {"s": ["u", 9], "other": ["v", 9]},
         )
+        self.assertEqual(snap["instance"], a["instance"])
         self.assertEqual(set(snap["sessions"]), {"s"})
         self.assertFalse(snap["web"]["u"]["ai_root"])
         self.assertNotIn(b["id"], json.dumps(snap))

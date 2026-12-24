@@ -265,6 +265,8 @@ def build_catalog(instances):
     MANAGED = set(TARGETS.values()) | {"cube-compute", "cube-compute-admins"}
     if len(MANAGED) != len(KEYS) + 2 or len(GIDS) != len(set(GIDS.values())):
         raise ValueError("目录组或 GID 冲突")
+    # Keep retired fields for historical rules, never their network destination.
+    NODES = {k: ip for k, ip in NODES.items() if not BY_ID[k].get("retired")}
     if (
         len(set(NODES.values())) != len(NODES)
         or NATIVE in MANAGED

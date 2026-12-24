@@ -1,6 +1,7 @@
 """Portal certificate API. Private material is only returned for explicit audited reads."""
 
 import datetime as dt
+import hashlib
 import json
 import os
 import socket
@@ -113,6 +114,8 @@ def describe(i, text):
 
 
 def inventory():
+    import remote_mysql
+
     rows = []
     for i in LABELS:
         if i.startswith("mysql") and not MYSQL.exists():
@@ -121,7 +124,7 @@ def inventory():
             rows.append(describe(i, read(i)[0]))
         except Exception:
             rows.append(dict(id=i, label=LABELS[i], error="证书不可用"))
-    return rows
+    return rows + remote_mysql.inventory()
 
 
 def events():
@@ -162,11 +165,19 @@ def handle(actor, d):
         )
     i = d["id"]
     credential = i in keys.LABELS
-    if not (credential or i in LABELS) or op not in ("view", "download", "rotate"):
+    if op not in ("view", "download", "rotate"):
         raise PermissionError
+    remote = None
+    if not credential and i not in LABELS:
+        import remote_mysql
+        item, remote = remote_mysql.target(i)
     if busy():
         return dict(error="请等待上一笔证书操作完成")
-    fp = keys.fingerprint(keys.read(i)) if credential else describe(i, read(i)[0])["fp"]
+    if remote:
+        pem = remote_mysql.public(remote)[item]
+        fp = describe(item, pem)["fp"]
+    else:
+        fp = keys.fingerprint(keys.read(i)) if credential else describe(i, read(i)[0])["fp"]
     if d.get("fp") != fp:
         return dict(error="证书已变更，请刷新并重新确认")
     if op == "rotate":
@@ -189,6 +200,8 @@ def handle(actor, d):
             ["systemctl", "start", "--no-block", "cube-cert.service"], check=True
         )
         return dict(id=seq)
+    if remote:
+        return dict(pem=pem if d["part"] == "cert" else remote_mysql.key(remote, item, fp))
     if credential:
         raw = keys.read(i)
         if keys.fingerprint(raw) != fp:
@@ -256,10 +269,14 @@ def notices(rows, now):
                     + os.environ["CUBE_INTERNAL_DOMAIN"]
                     + "/admin/#certificates"
                 )
+                instance = ("台账实例 " + row["instance"] + "\n") if row.get("instance") else ""
                 msg.set_content(
-                    f"{row['label']} {label}。\n到期时间 {end:%Y-%m-%d %H:%M UTC}\n签发者 {row['issuer']}\n证书管理 {url}"
+                    f"{instance}{row['label']} {label}。\n到期时间 {end:%Y-%m-%d %H:%M UTC}\n签发者 {row['issuer']}\n证书管理 {url}"
                 )
-                args = (row["fp"], day, uid)
+                fingerprint = row["fp"]
+                if row.get("instance"):
+                    fingerprint = hashlib.sha256((row["id"] + ":" + fingerprint).encode()).hexdigest()
+                args = (fingerprint, day, uid)
                 if not storage.scalar(
                     """INSERT INTO cert_mail VALUES(%s,%s,%s,'sending',now())
                     ON CONFLICT(fingerprint,threshold,recipient) DO UPDATE SET state='sending',updated=now()

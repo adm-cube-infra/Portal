@@ -6,32 +6,45 @@ from service import select
 
 
 class Adapter:
-    def __init__(self, url="sqlite:///file:/data/one-api.db?mode=rw&uri=true"):
+    def __init__(self, instance, url="sqlite:///file:/data/one-api.db?mode=rw&uri=true"):
+        self.instance = instance
         self.engine = sa.create_engine(url, hide_parameters=True)
         metadata = sa.MetaData()
         self.receipts = sa.Table("cube_binding_receipt", metadata,
                                  sa.Column("tx", sa.String(32), primary_key=True),
                                  sa.Column("applied", sa.Boolean, nullable=False))
-        self.receipts.create(self.engine, checkfirst=True)
+        with self.engine.begin() as db:
+            self.verify_instance(db)
+            self.receipts.create(db, checkfirst=True)
         for name in ("users", "tokens", "user_sessions", "user_access_tokens",
                      "passkey_credentials", "user_oauth_bindings"):
             setattr(self, name, sa.Table(name, metadata, autoload_with=self.engine))
 
+    def verify_instance(self, db):
+        row = db.execute(sa.text("SELECT slot, instance_uuid, proof FROM cube_instance")).one()
+        if row.slot != 1:
+            raise ValueError("invalid database marker")
+        self.instance.verify(row.instance_uuid, row.proof)
+
     def lookup(self, uid):
         u = self.users.c
         with self.engine.connect() as db:
+            self.verify_instance(db)
             return db.scalar(sa.select(u.username).where(u.deleted_at.is_(None), u.oidc_id == uid))
 
     def probe(self):
         with self.engine.connect() as db:
+            self.verify_instance(db)
             db.execute(sa.select(self.users.c.id).limit(1))
 
     def handle(self, d):
         with self.engine.begin() as db:
-            if d["op"] == "list" or d["op"] != "status" and d["preview"]:
-                return self.operation(db, d)
-            if db.dialect.name == "sqlite":
+            preview = d["op"] == "list" or d["op"] != "status" and d["preview"]
+            if not preview and db.dialect.name == "sqlite":
                 db.exec_driver_sql("BEGIN IMMEDIATE")
+            self.verify_instance(db)
+            if preview:
+                return self.operation(db, d)
             # A missing receipt on recovery is sealed as aborted. A racing late
             # write must win the same unique insert or roll back all mutations.
             tx = d["transaction"]
