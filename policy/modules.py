@@ -1,6 +1,7 @@
 """Instance descriptors live in the same immutable revisions as application rights."""
 
-import copy, hashlib, hmac, os, re
+import base64, copy, hashlib, hmac, json, os, re
+from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -58,12 +59,40 @@ def title(value):
     return value.strip()
 
 
+RADIUS_SITE = Path("/etc/cube-policy/bmc.json")
+
+
+def radius_site():
+    try:
+        site = json.loads(RADIUS_SITE.read_text())
+        if not site["server"] or not 1 <= site["port"] <= 65535:
+            raise ValueError()
+        return site
+    except (OSError, KeyError, TypeError, ValueError):
+        raise ValueError("管理节点尚未安装或配置 Cube BMC") from None
+
+
+def device_ip(value):
+    try:
+        ip = IPv4Address(value if isinstance(value, str) else "")
+    except ValueError:
+        raise ValueError("请填写 BMC 的 IPv4 地址") from None
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or int(ip) < 2**24:
+        raise ValueError("需要可路由的 BMC 单播地址")
+    return str(ip)
+
+
 def descriptor(data, nodes):
     kind = data.get("kind")
     if kind not in TYPES:
         raise ValueError("不支持的应用类型")
     callback, home, admin, replica = TYPES[kind]
-    origin = address(data.get("origin"), True)
+    if kind == "bmc":
+        ip = device_ip(data.get("ip"))
+        origin = "https://" + ip
+        data = dict(data, title=data.get("title") or "BMC · " + ip)
+    else:
+        origin = address(data.get("origin"), True)
     uid = uuid4()
     key = kind + uid.hex[:20]
     row = dict(
@@ -77,6 +106,8 @@ def descriptor(data, nodes):
         externalMode="off",
         links={"打开应用": origin + home},
     )
+    if kind == "bmc":
+        row.update(radiusIp=ip, protected=True)
     if data.get("publicOrigin"):
         public = address(data["publicOrigin"], True)
         if public == origin:
@@ -124,7 +155,20 @@ def secret(app, purpose):
     ).hexdigest()
 
 
+def radius_secret(app):
+    # Separate purpose and unique instance UUID. Stay below firmware's 32-character limit.
+    raw = bytes.fromhex(secret(app, "radius-v1"))
+    return base64.b32encode(raw).decode("ascii")[:24]
+
+
 def credentials(app):
+    if app.get("radiusIp"):
+        site = radius_site()
+        result = dict(ip=app["radiusIp"], server=site["server"], port=site["port"],
+                      secret=radius_secret(app), administrator="H=4", kvm=True, vmedia=True)
+        if app.get("published"):
+            result["access_claim"] = "external_" + app["id"]
+        return result
     r = {
         "instance": app["instance"],
         "client_id": app["id"],
@@ -242,7 +286,7 @@ def manage(data, current, actor, commit):
                 for a in current.get("modules", [])
                 if a["instance"] == data.get("instance")
                 and a["phase"] != "removed"
-                and a.get("callback")
+                and (a.get("callback") or a.get("radiusIp"))
             ),
             None,
         )
@@ -252,6 +296,12 @@ def manage(data, current, actor, commit):
     if rollout.watermark() != current["revision"]:
         raise ValueError("请等待上一版策略生效")
     new, item = plan(current, data, engine)
+    if item.get("radiusIp") and data["op"] in ("register", "enable"):
+        radius_site()
+        radius_secret(item)
+        import lifecycle
+        if not lifecycle.directory({"action": "radius-ready"}).get("ok"):
+            raise ValueError("RADIUS 服务未就绪，请检查 Cube BMC")
     if data["op"] == "enable" and item.get("receiver"):
         preflight(item)
     return dict(
@@ -272,12 +322,12 @@ def project_directory(cfg):
     ):
         return
     app = next(a for a in cfg["modules"] if a["instance"] == event["instance"])
-    if not (app.get("callback") or app.get("published")):
+    if not (app.get("callback") or app.get("published") or app.get("radiusIp")):
         return
     import lifecycle
 
     result = lifecycle.directory(
-        dict(action="module", app=app, secret=secret(app, "oidc"))
+        dict(action="module", app=app, secret=radius_secret(app) if app.get("radiusIp") else secret(app, "oidc"))
     )
     if not result.get("ok"):
         raise RuntimeError("module directory projection incomplete")

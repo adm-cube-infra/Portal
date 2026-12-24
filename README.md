@@ -60,3 +60,5 @@ Portal 和 SSO 部署在管理节点上。初始化目录只包含管理节点�
 部署前请替换示例地址、域名和节点配置，单独提供密钥、证书与环境变量。跨服务安装脚本和现场运维资料由部署环境单独管理。
 
 相关组件包括 [Usage](https://github.com/adm-cube-infra/Usage)、[SSO](https://github.com/adm-cube-infra/SSO)、[Compute](https://github.com/adm-cube-infra/Compute)。
+
+[Cube BMC](https://github.com/adm-cube-infra/BMC) 支持单独登记带外管理设备、生成 RADIUS 配置和按设备授予管理员权限。

@@ -64,6 +64,7 @@ function items() {
 }
 function internalLabel(lan, target) {
   if (!lan) return esc(target || "");
+  if (lan.name === lan.ip && (!target || target === lan.ip)) return esc(lan.ip);
   const resolved = lan.ip || "解析失败";
   return esc(lan.name + " / " + resolved +
     (target && lan.ip !== target ? " · 配置地址 " + target : ""));
@@ -88,7 +89,7 @@ function personal() {
   $("#status").textContent = "";
   const mine = $("#mine");
   mine.hidden = false;
-  const cards = state.personal.filter(app => !["Cube IAM", "BMC"].includes(app.title));
+  const cards = state.personal.filter(app => app.title !== "Cube IAM");
   const iamLan = state.personal.find(app => app.title === "Cube IAM")?.lan;
   if (state.iam) {
     cards.push({ title: "Cube ID 账号设置", icon: "iam", lan: iamLan, caption: "个人资料、密码与登录方式", links: { "打开设置": "/if/user/settings" } });
@@ -1160,16 +1161,55 @@ $("#node-cards").onclick=e=>{
   const types={ai:"Cube AI",overleaf:"Overleaf",usage:"Cube Usage",oidc:"OIDC",bmc:"BMC"};
   const labels={ready:"待启用",active:"已启用",maintenance:"维护中",disabled:"已停用"};
   const actions={enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"移除",credentials:"接入配置"};
-  let catalog, writing=false, timer;
+  let catalog, writing=false, timer, pendingDevice, secretTimer;
+  const radius=$("#radius-config"), key=$("#radius-secret");
+  function conceal(){
+    clearTimeout(secretTimer);
+    key.value="";
+    key.type="password";
+    $("#radius-show").textContent="显示";
+    radius.hidden=true;
+    $("#radius-enable").onclick=null;
+  }
+  $("#radius-close").onclick=conceal;
+  $("#radius-show").onclick=()=>{
+    key.type=key.type==="password"?"text":"password";
+    $("#radius-show").textContent=key.type==="password"?"显示":"隐藏";
+  };
+  $("#radius-copy").onclick=async()=>{
+    try{await navigator.clipboard.writeText(key.value);notice("密钥已复制")}
+    catch{notice("无法访问剪贴板，请显示后手动复制")}
+  };
+  function showRadius(result,instance){
+    const item=catalog.items.find(x=>x.instance===instance);
+    $("#radius-device").textContent=item.title+" · "+result.ip;
+    const rows=[["认证方式","RADIUS"],["服务器地址",result.server],["UDP 端口",String(result.port)],
+      ["管理员",result.administrator+" · 保留默认角色映射"],["KVM / VMedia","均启用"]];
+    if(result.access_claim) rows.push(["Access 声明",result.access_claim]);
+    $("#radius-fields").innerHTML=rows.map(([k,v])=>"<dt>"+esc(k)+"</dt><dd>"+esc(v)+"</dd>").join("");
+    key.value=result.secret;
+    const enable=$("#radius-enable");
+    enable.hidden=item.phase!=="ready";
+    enable.onclick=()=>write({op:"enable",instance});
+    radius.hidden=false;
+    radius.scrollIntoView({block:"nearest"});
+    secretTimer=setTimeout(conceal,120000);
+  }
   const notice=msg=>$("#module-notice").textContent=msg;
   function fields(){
     const type=form.elements.kind.value;
+    form.elements.title.required=type!=="bmc";
+    form.elements.title.placeholder=type==="bmc"?"可选，默认使用 BMC 和 IP":"";
+    form.querySelector("button").textContent=type==="bmc"?"生成 RADIUS 配置":"登记应用";
     for(const el of form.querySelectorAll("[data-for]")){
       el.hidden=!el.dataset.for.split(" ").includes(type);
       el.querySelectorAll("input").forEach(x=>x.disabled=el.hidden);
     }
   }
-  form.elements.kind.onchange=fields;
+  form.elements.kind.onchange=()=>{conceal();fields()};
+  $("#module-bmc").onclick=()=>{
+    form.reset();form.elements.kind.value="bmc";conceal();fields();form.elements.ip.focus();
+  };
   async function render(){
     clearTimeout(timer);
     if(!dialog.open || writing)return;
@@ -1181,25 +1221,41 @@ $("#node-cards").onclick=e=>{
       form.querySelector("button").disabled=pending;
       list.innerHTML=catalog.items.map(item=>{
         const opts={ready:["enable","remove"],active:["maintain","disable"],maintenance:["enable","disable"],disabled:["enable","remove"]}[item.phase];
-        return '<section><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p><small>'+esc(item.instance)+'</small><div class="module-buttons">'+[...(item.callback?["credentials"]:[]),"rename",...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
+        return '<section><div class="bar"><strong>'+esc(item.title)+'</strong><span>'+esc(labels[item.phase])+'</span></div><p>'+esc(types[item.kind])+' · '+esc(item.origin)+'</p><small>'+esc(item.instance)+'</small><div class="module-buttons">'+[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename",...opts].map(op=>'<button type="button" data-instance="'+esc(item.instance)+'" data-act="'+op+'" '+(pending?"disabled":"")+'>'+actions[op]+'</button>').join("")+'</div></section>';
       }).join("") || '<p>尚未接入业务应用</p>';
       if(pending)timer=setTimeout(render,1600);
+      else if(pendingDevice){
+        const instance=pendingDevice;
+        pendingDevice=null;
+        await write({op:"credentials",instance});
+      }
     }catch(e){notice(e.message)}
   }
   async function write(data){
     if(writing || blocked || !catalog || catalog.busy)return;
     writing=true;form.inert=list.inert=true;
+    conceal();
     $("#module-config").hidden=true;
+    $("#module-config").textContent="";
     notice("正在提交…");
     try{
       const result=await request("modules",{...data,revision:catalog.revision},AbortSignal.timeout(50000));
       if(data.op==="credentials"){
+        if(!dialog.open)return;
+        if(result.ip && result.secret){
+          showRadius(result,data.instance);
+          notice("仅在对应 BMC 上填写共享密钥");
+          return;
+        }
         $("#module-config").textContent=JSON.stringify(result,null,2);
         $("#module-config").hidden=false;
         notice("仅在目标服务器保存此配置");
         return;
       }
-      if(data.op==="register"){form.reset();fields()}
+      if(data.op==="register"){
+        if(dialog.open && data.kind==="bmc")pendingDevice=result.instance;
+        form.reset();fields();
+      }
       submitted(result);monitor();
       timer=setTimeout(render,350);
     }catch(e){notice(e.message)}
@@ -1227,5 +1283,5 @@ $("#node-cards").onclick=e=>{
   };
   $("#module-close").onclick=()=>dialog.close();
   $("#module-compute").onclick=()=>{dialog.close();$("#nodes-open").click()};
-  dialog.onclose=()=>{clearTimeout(timer);$("#module-config").textContent="";$("#module-config").hidden=true};
+  dialog.onclose=()=>{pendingDevice=null;conceal();clearTimeout(timer);$("#module-config").textContent="";$("#module-config").hidden=true};
 })();

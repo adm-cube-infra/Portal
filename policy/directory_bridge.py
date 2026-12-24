@@ -60,6 +60,19 @@ elif data.get("action") == "create":
         sys.exit()
     data["reserved_numbers"] = reserved["numbers"]
 script = Path("/usr/local/lib/cube-policy/directory_action.py").read_text()
+radius = data.get("action") == "module" and data.get("app", {}).get("radiusIp")
+if radius or data.get("action") == "radius-ready":
+    sys.path.insert(0, "/usr/local/lib/cube-bmc")
+    import runtime as bmc_runtime
+    if not radius:
+        print(json.dumps({"ok": bmc_runtime.ready()}))
+        sys.exit()
+    cfg = e.read()
+    app = data["app"]
+    if app not in cfg.get("modules", []) or app["kind"] != "bmc":
+        sys.exit(1)
+    data["outpost"] = json.loads(Path("/etc/cube-policy/bmc.json").read_text())["outpost"]
+    script = Path("/usr/local/lib/cube-bmc/directory.py").read_text() + "\n" + script
 p = subprocess.run(
     ["/usr/bin/docker", "exec", "-i", "auth-server-1", "python", "-c", script],
     input=json.dumps(data),
@@ -70,10 +83,15 @@ p = subprocess.run(
 if p.returncode:
     print("Directory operation failed", file=sys.stderr)
     sys.exit(1)
-print(
+response = (
     next(
         line.removeprefix("CUBE_RESULT ")
         for line in p.stdout.splitlines()
         if line.startswith("CUBE_RESULT ")
     )
 )
+
+if radius and json.loads(response).get("ok"):
+    bmc_runtime.reconcile(any(a.get("radiusIp") and a["phase"] != "removed"
+                              for a in cfg.get("modules", [])))
+print(response)

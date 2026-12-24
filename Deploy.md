@@ -524,3 +524,7 @@ nginx -t && systemctl reload nginx
 在 Zero Trust 创建专用管理 Tunnel，在 M 按该 Tunnel 的安装指令运行 cloudflared。每个 Web 公网主机名指向 `https://127.0.0.1:8443`，分别设置 Origin Server Name 和 HTTP Host Header 为对应公网域名，保留 TLS 验证。管理节点 SSH 指向 `ssh://127.0.0.1:2222`。计算节点只从门户“开通外网 SSH”逐台发布。
 
 从不解析内网域名的客户端分别验证已授权、无授权、退出和撤权，核对各 OIDC 回调。SSH 客户端使用 `ProxyCommand cloudflared access ssh --hostname %h` 并继续按节点要求认证。撤下时先从门户撤销节点外网，再清理本次管理 Tunnel 的路由、应用、DNS 和身份源。不要删除共享对象。
+
+## 可选模块 · BMC
+
+在管理节点执行 [Cube BMC 部署指南](https://github.com/adm-cube-infra/BMC/blob/main/Deploy.md)，然后由超级管理员在「应用管理 → BMC 接入」逐台填写 IPv4、生成独立 RADIUS 配置、在设备端保存并回到门户确认启用。首台登记时启动监听，最后一台移除后停止。每台单独授权，不依赖计算节点。撤权影响新登录，已有会话由设备管理。

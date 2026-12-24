@@ -35,10 +35,63 @@ class Instances(unittest.TestCase):
         return row
 
     def new(self, kind, name):
+        if kind == "bmc":
+            return self.change("register", title=name, ip=f"192.0.2.{len(self.cfg.get('modules', [])) + 1}", kind=kind)
         origin = "https://" + name + ".example.edu"
         return self.change(
             "register", title=name, origin=origin, kind=kind, redirect=origin + "/login"
         )
+
+    def test_bmc_admin_only(self):
+        a = self.change("register", kind="bmc", ip="192.0.2.50")
+        key = a["id"]
+        self.assertEqual(a["origin"], "https://192.0.2.50")
+        self.assertEqual(e.BY_ID[key]["fields"][key], "管理员")
+        self.assertNotIn(key+"_admin", e.KEYS)
+        self.assertIn(key, e.PROTECTED)
+        self.assertNotIn(a["group"], e.LOCAL_GROUPS)
+        self.assertNotIn("callback", a)
+        with self.assertRaises(PermissionError):
+            e.check_delegation(self.cfg,dict(type="users",id="test",rules={key:True},roles=[]),"operator",{"test":{}})
+        self.cfg["roles"]["lab"] = dict(name="Lab", rules={key:True},roles=[])
+        self.cfg["users"]["test"] = dict(roles=["lab"],rules={})
+        self.assertFalse(e.evaluate(self.cfg,self.person)[key]["value"])
+        self.change("enable",instance=a["instance"])
+        self.assertTrue(e.evaluate(self.cfg,self.person)[key]["value"])
+        self.assertFalse(e.evaluate(self.cfg,dict(self.person,is_active=False))[key]["value"])
+        self.cfg["users"]["test"]["rules"][key]=False
+        self.assertFalse(e.evaluate(self.cfg,self.person)[key]["value"])
+
+    def test_radius_client_addresses(self):
+        for ip in ["", None, 1, "192.0.2.1/32","host","https://192.0.2.1","127.0.0.1",
+                   "224.1.1.1","0.0.0.0","::1","169.254.1.1","192.0.2.256","10.0.0.01"]:
+            with self.subTest(ip=ip),self.assertRaises(ValueError):
+                self.change("register",kind="bmc",ip=ip)
+        self.change("register",kind="bmc",ip="192.0.2.1")
+        with self.assertRaises(ValueError):
+            self.change("register",kind="bmc",ip="192.0.2.1",title="another")
+
+    def test_radius_secrets(self):
+        import os
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        with TemporaryDirectory() as d, patch.dict(os.environ,CREDENTIALS_DIRECTORY=d), patch.object(
+            modules,"RADIUS_SITE",Path(d)/"site"
+        ):
+            (Path(d)/"modules").write_bytes(os.urandom(32).hex().encode())
+            a = self.change("register",kind="bmc",ip="192.0.2.2",publicOrigin="https://bmc.example.org")
+            with self.assertRaises(ValueError):
+                modules.credentials(a)
+            (Path(d)/"site").write_text('{"server":"198.51.100.1","port":1812}')
+            c = modules.credentials(a)
+            self.assertRegex(c["secret"],"^[A-Z2-7]{24}$")
+            self.assertEqual(c["access_claim"],"external_"+a["id"])
+            self.assertNotIn(c["secret"],json.dumps(self.cfg))
+            changed=self.change("rename",instance=a["instance"],title="new")
+            self.assertEqual(modules.credentials(changed),c)
+            self.change("remove",instance=a["instance"])
+            b=self.change("register",kind="bmc",ip="192.0.2.2")
+            self.assertNotEqual(c["secret"],modules.credentials(b)["secret"])
 
     def test_usage_summary_credentials(self):
         import os

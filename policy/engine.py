@@ -124,6 +124,8 @@ def build_catalog(instances):
         else:
             access, admin = name, name + "_admin"
             labels = ["普通用户", "管理员"] if name == "iam" else ["访问", "管理"]
+            if app.get("radiusIp"):
+                labels = ["管理员"]
             if app.get("reserved"):
                 labels = ["预留管理资格"]
         keys = [access]
@@ -262,7 +264,7 @@ def build_catalog(instances):
         for a in APPS
         if a.get("instance") and "host" not in a
         for k in a["fields"]
-        if (k != a["id"] or not a.get("callback"))
+        if (k != a["id"] or not (a.get("callback") or a.get("radiusIp")))
         and not (a.get("externalGroup") and k == a["external"])
     )
     return {k: v for k, v in locals().items() if k.isupper()}

@@ -1283,6 +1283,11 @@ footer {
 #nodes-dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 #node-cards section,#join-code{margin:1rem 0;padding:1rem;border:1px solid #8493a755;border-radius:14px}
 #node-cards button{margin:.2rem}
+#radius-config{border:1px solid #8493a755;border-radius:14px;padding:1rem;margin:1rem 0}
+#radius-config[hidden],#module-add [hidden],#radius-enable[hidden]{display:none}
+#radius-fields{display:grid;grid-template-columns:auto 1fr;gap:.6rem 1rem}
+#radius-fields dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+#radius-secret{display:block;width:min(100%,32ch);font-family:monospace}
 #module-dialog{width:min(780px,94vw);max-height:88vh;overflow:auto}
 #module-dialog :is(pre,small,p){overflow-wrap:anywhere;white-space:pre-wrap}
 #module-add,#module-list section,#module-config{margin:1rem 0;padding:1rem;border:1px solid #8493a755;border-radius:14px}

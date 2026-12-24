@@ -52,11 +52,21 @@ for name, key in targets.items():
     assert graph[key]["name"] == name and not graph[key]["is_superuser"]
 cfg_policy = engine.read()
 for instance in cfg_policy.get("modules", []):
-    names = ([instance["group"]] if instance.get("callback") else []) + (
+    names = ([instance["group"]] if instance.get("callback") or instance.get("radiusIp") else []) + (
         [instance["externalGroup"]] if instance.get("published") else []
     )
     for name in names:
-        group = next(g for g in graph.values() if g["name"] == name)
+        group = next((g for g in graph.values() if g["name"] == name), None)
+        if not group and cfg_policy.get("module_event", {}).get("op") == "register" and (
+            cfg_policy["module_event"].get("instance") == instance["instance"]
+            and cfg_policy["module_event"].get("revision") == cfg_policy["revision"]
+        ):
+            # The directory transaction is still creating this group. Do not
+            # acknowledge this revision until its memberships can be verified.
+            print("Waiting for registered directory group", name)
+            sys.exit(0)
+        if not group:
+            raise RuntimeError("missing managed group: " + name)
         if (
             group["is_superuser"]
             or group["attributes"].get("CUBE_INSTANCE") != instance["instance"]

@@ -106,6 +106,10 @@ def perform(data):
             elif line not in expr:
                 scope.expression = expr[:-1] + line + "}"
             scope.save()
+        if app.get("radiusIp"):
+            if not client.startswith("bmc") or app.get("callback"):
+                raise PermissionError()
+            return cube_bmc(app, scoped_group(app["group"]), data["secret"], data["outpost"])
         if not app.get("callback"):
             return {"ok": True}
         group = scoped_group(app["group"])
