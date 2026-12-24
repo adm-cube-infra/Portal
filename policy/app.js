@@ -1331,7 +1331,7 @@ $("#node-cards").onclick=e=>{
   dialog.id = "cert-dialog";
   dialog.setAttribute("aria-label","证书管理");
   dialog.innerHTML = `<div class="bar"><h2>内部证书</h2><button data-refresh>刷新</button><button data-close>关闭</button></div>
-    <div role="status"></div><section></section><details><summary>操作记录</summary><div></div></details>`;
+    <div role="status"></div><details id="cert-receipts"><summary>验证与分发回执</summary><div></div></details><section></section><details><summary>操作记录</summary><div></div></details>`;
   document.body.append(dialog);
   const list=dialog.querySelector("section"), info=dialog.querySelector('[role="status"]');
   const stage={queued:"已提交",running:"正在签发",distributing:"正在分发",verifying:"正在验证",recovering:"正在回滚",done:"已完成",rolled_back:"已回滚",blocked:"等待恢复",failed:"未执行"};
@@ -1355,6 +1355,10 @@ $("#node-cards").onclick=e=>{
       items=data.items; busy=data.busy;
       const latest=data.events.find(e=>e.action==="rotate");
       info.textContent=latest ? "最近轮换 · "+latest.target+" · "+stage[latest.phase] : "";
+      $("#cert-receipts div").innerHTML=[
+        ...(data.overlap||[]).map(x=>`<p>${esc(x.slug)} · 旧公钥保留至 ${esc(new Date(x.until_at).toLocaleString())}</p>`),
+        ...(data.checks||[]).map(x=>`<p>${esc(x.target)} · ${esc(({probe:"异机预检",stage:"双根信任",commit:"新根确认",restore:"旧根恢复"})[x.check_name]||x.check_name)} · ${esc(x.detail)}</p>`)
+      ].join("")||"暂无回执";
       list.innerHTML=items.map((c,k)=>{
         const days=Math.ceil((Date.parse(c.end)-Date.now())/86400000);
         if (c.error) return `<article><h3>${esc(c.label)}</h3>${esc(c.error)}</article>`;
@@ -1382,9 +1386,9 @@ $("#node-cards").onclick=e=>{
     const [op,part]=b.dataset.action.split("-");
     const round=generation;
     if(op==="rotate"){
-      const scope=c.id==="ca"?"将更换内部 CA 和 TLS，并分发到所有计算节点。仅限 Web 服务同机部署，连接可能短暂中断。":
+      const scope=c.id==="ca"?"将更换内部 CA 和 TLS，并分发到所有计算节点。已登记的异机 Web 服务会同步更新，连接可能短暂中断。":
         c.id.startsWith("mysql")?"将一起更换 MySQL CA、服务端及客户端证书。":
-        c.id==="tls"?"将重载 Nginx 与 LDAPS。":"签名密钥将更换，已有令牌可能失效。";
+        c.id==="tls"?"将重载 Nginx 与 LDAPS。":c.id==="oidc"?"将预发布新公钥并保留旧公钥至过渡期结束。":"签名密钥将更换，已有令牌可能失效。";
       if(!confirm(c.label+"\n"+scope+"\n确认轮换？"))return;
       busy=true;
       list.querySelectorAll("button").forEach(v=>v.disabled=true);

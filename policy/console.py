@@ -280,6 +280,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
+            import jwks
+            matched = jwks.PATH.fullmatch(self.path.split("?",1)[0])
+            if matched:
+                return jwks.serve(self,matched[1])
             cookie = self.headers.get("Cookie")
             if self.headers.get("Host") in sites and self.path.startswith("/oidc/"):
                 return portal_oidc.handle(self, "portal" + suffix + "." + domains[0])

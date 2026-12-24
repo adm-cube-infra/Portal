@@ -13,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import cert_checks, jwks, web_trust
 import engine
 import storage
 from certificates import PENDING, ak, describe, paths, read
@@ -172,29 +173,48 @@ def reload_mysql(server):
         raise RuntimeError("mysql did not reload")
 
 
-def apply(seq, values, previous, nodes):
+def apply(seq, values, previous, nodes, remote, restoring=False):
+    tag = "回滚" if restoring else "生效"
     if "oidc" in values or "jwt" in values:
+        if "oidc" in values and not restoring:
+            jwks.publish(seq, values["oidc"], engine.NODES["m"])
+            web_trust.receipt(seq, "OIDC", "新旧公钥预发布", "通过")
         authentik(values, values)
         if ak(values, True) != values:
             raise RuntimeError("signing update")
-        return
-    if "mysql-ca" in values:
+        if "oidc" in values:
+            if restoring:
+                storage.scalar(
+                    "DELETE FROM cert_overlap WHERE event=%s RETURNING event", (seq,)
+                )
+            else:
+                jwks.verify(seq, engine.NODES["m"], True)
+                web_trust.receipt(seq, "OIDC", "新签名与旧公钥并存", "通过")
+    elif "mysql-ca" in values:
         save_pairs(values)
         reload_mysql(values["mysql-server"])
-        return
-    if "ca" in values:
-        trust(nodes, [previous["ca"][0], values["ca"][0]])
-    save_pairs(values)
-    authentik(["tls"], {"tls": values["tls"]})
-    run("nginx", "-t")
-    run("systemctl", "reload", "nginx")
-    run("docker", "restart", "ldap-ldap-1")
-    if "ca" in values:
-        trust(nodes, [values["ca"][0]])
-        refresh_web()
-        join_package(values["ca"][0])
-    phase(seq, "verifying")
-    verify_tls(values["tls"])
+    else:
+        if "ca" in values:
+            bundle = [previous["ca"][0], values["ca"][0]]
+            web_trust.distribute(seq, remote, "stage", bundle)
+            trust(nodes, bundle)
+        save_pairs(values)
+        authentik(["tls"], {"tls": values["tls"]})
+        run("nginx", "-t")
+        run("systemctl", "reload", "nginx")
+        run("docker", "restart", "ldap-ldap-1")
+        if "ca" in values:
+            trust(nodes, [values["ca"][0]])
+            web_trust.distribute(
+                seq, remote, "restore" if restoring else "commit", [values["ca"][0]]
+            )
+            refresh_web()
+            join_package(values["ca"][0])
+    if not restoring:
+        phase(seq, "verifying")
+    if "tls" in values:
+        verify_tls(values["tls"])
+    cert_checks.check(seq, values, tag)
 
 
 def prepare(i):
@@ -229,13 +249,23 @@ def recover(seq):
     if record["seq"] != seq:
         raise RuntimeError("journal mismatch")
     phase(seq, "recovering")
-    apply(seq, record["old"], record["new"], record["nodes"])
+    apply(
+        seq,
+        record["old"],
+        record["new"],
+        record["nodes"],
+        record.get("remote", {}),
+        True,
+    )
     phase(seq, "rolled_back")
     JOURNAL.unlink()
 
 
 def work():
     with storage.Lock(47), storage.connect() as db:
+        engine.read()
+        with storage.connect() as cleanup:
+            cleanup.execute("DELETE FROM cert_overlap WHERE until_at<=now()")
         row = db.execute(
             "SELECT id,target,phase,fingerprint FROM cert_events WHERE " + PENDING
         ).fetchone()
@@ -254,10 +284,12 @@ def work():
                     return
                 JOURNAL.unlink()
             phase(seq, "running")
-            engine.read()
             nodes = sorted(engine.NODES[n] for n in engine.COMPUTE)
-            if i=="ca":
-                trust(nodes,None)
+            remote = {}
+            if i == "ca":
+                trust(nodes, None)
+                remote = web_trust.targets(cert_checks.sites())
+                web_trust.distribute(seq, remote, "probe", [read("ca")[0]])
             new = prepare(i)
             old = {k: read(k, True) for k in new}
             for v in old.values():
@@ -267,10 +299,12 @@ def work():
             if "tls" in old and ak(["tls"])["tls"][0].strip() != old["tls"][0].strip():
                 raise RuntimeError("LDAPS does not match")
             write(
-                JOURNAL, json.dumps(dict(seq=seq, old=old, new=new, nodes=nodes)), 0o600
+                JOURNAL,
+                json.dumps(dict(seq=seq, old=old, new=new, nodes=nodes, remote=remote)),
+                0o600,
             )
             phase(seq, "distributing")
-            apply(seq, new, old, nodes)
+            apply(seq, new, old, nodes, remote)
             phase(seq, "done")
         except Exception as err:
             print("Rotation failed", seq, type(err).__name__, file=sys.stderr)

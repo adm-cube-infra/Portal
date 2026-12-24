@@ -200,6 +200,22 @@ def generate(cfg):
         "SSH_PORT = 22": "SSH_PORT = " + str(p["ssh_port"]),
         "LDAP_PORT = 636": "LDAP_PORT = " + str(p["ldap_port"]),
     })
+    mapping={}
+    for row in cfg.get("web_trust",[]):
+        check(isinstance(row,dict) and set(row)=={"site","host","port"},"web_trust")
+        sid=row["site"]
+        check(re.fullmatch(r"(ai|usage|overleaf)[0-9a-f]{20}",sid) and sid not in mapping,"web_trust.site")
+        check(type(row["port"]) is int and 1<=row["port"]<=65535,"web_trust.port")
+        mapping[sid]=[str(ipaddress.IPv4Address(row["host"])),row["port"]]
+    write("web-trust.json",json.dumps(mapping))
+    edit("policy/cert_checks.py", {
+        'LDAP_PORT = 636': 'LDAP_PORT = '+str(p["ldap_port"]),
+        'LDAP_BASE = "dc=cube,dc=test"': 'LDAP_BASE = '+json.dumps(p["ldap_base_dn"]),
+        'LDAP_READER = "ldap-reader"': 'LDAP_READER = '+json.dumps(p["ldap_reader"]),
+        'PORTAL_SLUG = "portal"': 'PORTAL_SLUG = '+json.dumps(p["issuer_slug"]),
+        'PORTAL_CLIENT = "portal"': 'PORTAL_CLIENT = '+json.dumps(p["client_id"]),
+    })
+    edit("policy/jwks.py", {"9000": ports["iam"]})
     edit("policy/modules.py", {"9444": p["edge_port"]})
     edit("edge/module.nginx", {"9444": p["edge_port"]})
     edit(
@@ -369,6 +385,7 @@ def main():
     try:
         cfg = read(args.config)
         if isinstance(cfg, dict) and isinstance(cfg.get("portal"), dict):
+            cfg.setdefault("web_trust",[])
             cfg["portal"].setdefault("recovery_user", "user")
         shape(cfg, read(ROOT / "config.example.yaml"))
         with tempfile.TemporaryDirectory(

@@ -29,7 +29,7 @@ def post(url, token, data, headers=None, ca=None):
         u.hostname,
         u.port,
         timeout=4,
-        context=ssl.create_default_context(cafile=ca or cfg.get("ca")),
+        context=ssl.create_default_context(cafile=ca or os.getenv("CUBE_WEB_TRUST") or cfg.get("ca")),
     )
     try:
         c.request(

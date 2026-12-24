@@ -8,6 +8,8 @@
 
 [Cube SSO](https://github.com/adm-cube-infra/SSO) 负责登录认证，Portal 决定账号可以访问哪些资源。[应用目录](policy/applications.json) 定义初始入口，新增计算节点可在门户登记并通过 [Cube Compute](https://github.com/adm-cube-infra/Compute) 接入。
 
+超级管理员可以在门户轮换内部证书，查看各实例的分发回执和登录、目录、数据库检查结果。OIDC 轮换期间同时发布新旧验签公钥。异机 Web 服务首次接入时，请先按[部署指南](Deploy.md)登记信任分发目标。
+
 ## 按实例管理身份和数据
 
 | 管理任务 | 操作与影响 |

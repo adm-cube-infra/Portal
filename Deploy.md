@@ -227,6 +227,8 @@ install -m644 cube-portal/policy/{*.js,*.css,index.html} /usr/local/share/cube-s
 cp -r cube-sso/brand/assets/. /usr/local/share/cube-brand/
 chmod -R a+rX /usr/local/share/cube-brand
 install -m644 cube-portal/enforce/posix.py /usr/local/lib/cube-roles.py
+install -m600 cube-portal/web-trust.json /etc/cube-policy/
+install -m644 cube-portal/policy/jwks.nginx /etc/nginx/cube-jwks.inc
 install -m644 cube-portal/policy/cube-cert* /etc/systemd/system/
 install -m644 cube-portal/{policy/cube-policy.service,enforce/cube-roles.service,push/cube-roles.timer} /etc/systemd/system/
 python3 - <<'PY'
@@ -266,6 +268,11 @@ install -m644 cube-portal/push/hub.py /usr/local/lib/cube-hub.py
 install -m644 cube-sso/slo/cube-slo.service cube-portal/enforce/cube-check.service cube-portal/push/cube-push.{socket,service} /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now cube-check cube-slo cube-push.socket cube-push.service
+for f in /etc/nginx/conf.d/cube.conf /etc/nginx/conf.d/internal.conf guard/internal.conf internal.template;do
+  if ! grep -q cube-jwks.inc "$f";then
+    sed -i '0,/^ location \/ {/s@^ location / {@ include /etc/nginx/cube-jwks.inc;\n location / {@' "$f"
+  fi
+done
 sed -i 's@^ access_log off;@ access_log syslog:server=unix:/run/cube-notify.sock,tag=cube cube_session_marker if=$cube_session_change;@' /etc/nginx/conf.d/cube.conf
 nginx -t && systemctl reload nginx
 cd /root/lab
@@ -550,4 +557,26 @@ journalctl -u cube-cert.service -n 10 --no-pager
 
 用超级管理员登录门户，进入授权管理 → 证书管理。初装有四张内部证书，使用标准路径在 M 部署 Usage 后增加三张 MySQL 证书。Web 泛域名证书继续由 Nginx 独立维护。普通成员和委派管理员均无证书入口。证书服务复用门户 SMTP 设置。隔离收件箱只记录到期邮件的收件事件，不转发。
 
-建议先在隔离环境验证轮换，保留本地 root 登录。更换根 CA 前检查节点均在线、同机 Web 服务和计算节点安装包均使用当前版本。更换后测试全新浏览器登录、各节点 LDAPS 查询和应用登录。异机 Web、非标准数据库卷和自定义信任链需要管理员另行分发或轮换。详见[证书运维](https://github.com/adm-cube-infra/Docs/blob/main/superadmin-guide/certificates.md)。
+建议先在隔离环境验证轮换，保留本地 root 登录。更换根 CA 前检查节点均在线、同机 Web 服务和计算节点安装包均使用当前版本。更换后测试全新浏览器登录、各节点 LDAPS 查询和应用登录。非标准数据库卷和自定义信任链需要管理员另行分发或轮换。详见[证书运维](https://github.com/adm-cube-infra/Docs/blob/main/superadmin-guide/certificates.md)。
+
+### 已有环境更新
+
+先备份数据库、证书、站点配置和旧渲染树。确认没有正在执行的轮换。使用原 config.yaml 在新目录运行 configure.py，按前文安装 policy 下的 Python、JS 和 systemd 单元以及 web-trust.json、jwks.nginx。重跑 database/mail.sql（以 postgres 用户在 cube_portal 数据库执行，幂等）。在认证域名与管理 IP 的 Nginx server 中加入 `include /etc/nginx/cube-jwks.inc;`，已发布的公网 ID 也应同步。保留原 Portal 站点及其他反代。执行 systemctl daemon-reload、systemctl restart cube-policy、nginx -t、systemctl reload nginx、systemctl start cube-cert.service。对照认证域名和管理 IP 下同一应用的 /application/o/应用slug/jwks/ 响应，确认均包含当前公钥。只安装 SSO 的环境无需引入该网关。
+
+### 可选的异机 Web 证书接入
+
+默认 `web_trust: []` 适用于同机。独立 Web 主机可承载多个实例，无须登记为 Compute。先按对应组件文档部署服务及本地授权接收端，确保 Web 主机能解析和访问 ID 域名、M 的内部 HTTPS 以及实际需要的回调路径。反代只放行必要的来源和路径。业务数据库、域名与代理配置由各服务自行管理。
+
+1. 在 M 执行 `test -s /etc/cube-links/web || ssh-keygen -q -t ed25519 -N "" -f /etc/cube-links/web`。Web 主机控制台核对 SSH 主机公钥，在 M 的 /etc/cube-links/web-hosts 写入已核实的 known_hosts 条目，非默认端口使用 [IP]:端口。仅将 web.pub 和 /root/lab/ca.crt 公共部分安全复制到 Web 主机。
+2. 在异机部署最新版 edge 目录，使用原 receiver.json 和站点证书运行 install-receiver。以 root 在该机执行 `bash edge/install-web-trust "$SITE" "$CONTAINER" ca.crt web.pub "$ID"`。SITE 为门户分配的实例 ID，CONTAINER 为该实例唯一的业务容器名，ID 为认证域名（不带协议）。该机需有 Debian ca-certificates、Python 3、OpenSSH、Docker 和 systemd。安装器添加受限的 SSH 命令，保留原有维护通道。
+3. 将业务容器的 /cube.crt 只读绑定源改为 `/etc/cube-edge/${SITE}/trust.pem`，按组件文档重新创建该容器。每个实例独立挂载。证书包包含启用的 Debian Mozilla 公共根及 Cube 内部根，不会修改全机信任。若另有组织私有 CA，先评估并扩展证书包来源。
+4. 在 M 的 Portal config.yaml 填写如下映射，重新渲染，将生成的 web-trust.json 以 0600 安装到 /etc/cube-policy/web-trust.json。配置应与已启用的 Web 实例一一对应。移回本机后删除对应行并重新安装映射。
+
+```yaml
+web_trust:
+  - site: ai0123456789abcdef0123
+    host: 192.0.2.20
+    port: 22
+```
+
+完成一次性接入后从门户操作轮换。查看“验证与分发回执”，核对预检、双根和提交阶段的摘要。每次分发会重启指定容器与实例接收服务。SSH 端口无须对公网开放。独立 MySQL、非标准授权接收端或自定义证书挂载需要另行适配。

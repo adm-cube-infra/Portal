@@ -6,6 +6,7 @@ Type=oneshot
 EnvironmentFile=/etc/cube-policy/domains.env
 LoadCredential=smtp:/root/lab/guard/smtp
 LoadCredential=reader:/root/lab/guard/config
+LoadCredential=modules:/etc/cube-policy/module-key
 LoadCredential=nodes:/etc/cube-policy/nodes.json
 ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-policy/certificates.py work
 UMask=0077

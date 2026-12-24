@@ -1,0 +1,8 @@
+location ~ ^/application/o/[-A-Za-z0-9_]+/jwks/$ {
+    limit_except GET { deny all; }
+    proxy_pass http://unix:/run/cube-policy/admin.sock;
+    proxy_set_header Host $host;
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+}

@@ -1,0 +1,124 @@
+#!/usr/bin/python3 -I
+"""Forced SSH command. One root-owned mapping and one dedicated trust file per site."""
+
+import socket, fcntl, hashlib, io, json, os, re, ssl, subprocess, sys, tarfile, tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+os.umask(0o077)
+os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def run(*args):
+    return subprocess.run(args, check=True, capture_output=True, timeout=75).stdout
+
+
+def validate(certs):
+    if not 1 <= len(certs) <= 2:
+        raise ValueError()
+    for pem in certs:
+        if not re.fullmatch(
+            r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n",
+            pem,
+        ):
+            raise ValueError()
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations(cadata=pem)
+        if ctx.cert_store_stats()["x509_ca"] != 1:
+            raise ValueError()
+    return "".join(certs).encode()
+
+
+def write(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+        os.fchmod(f.fileno(), 0o644)
+    Path(f.name).replace(path)
+
+
+def bundle(value):
+    # Rebuild from enabled distribution roots. Never implicitly trust an old
+    # internal root already installed system-wide for another site or Compute.
+    roots = [
+        (Path("/usr/share/ca-certificates") / name).read_bytes().strip() + b"\n"
+        for name in Path("/etc/ca-certificates.conf").read_text().splitlines()
+        if name.startswith("mozilla/") and name.endswith(".crt")
+    ]
+    if not roots:
+        raise ValueError("missing public trust store")
+    return b"".join(roots) + value
+
+
+def verify(content, hosts):
+    ctx = ssl.create_default_context(cadata=content.decode("ascii"))
+    for host in hosts:
+        with socket.create_connection((host, 443), timeout=5) as raw:
+            with ctx.wrap_socket(raw, server_hostname=host):
+                pass
+
+
+def main():
+    if os.environ.get("SSH_ORIGINAL_COMMAND") != "cube-web-trust":
+        raise PermissionError()
+    req = json.loads(sys.stdin.buffer.read(20000))
+    site = req["site"]
+    if not re.fullmatch("(ai|usage|overleaf)[a-f0-9]{20}", site):
+        raise ValueError()
+    base = Path("/etc/cube-edge") / site
+    name = (base / "web-container").read_text().strip()
+    if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]+", name):
+        raise ValueError()
+    with (base / "web-lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = base / "trust.pem"
+        meta = json.loads(run("docker", "inspect", name))[0]
+        if not any(
+            m["Destination"] == "/cube.crt" and m["Source"] == str(path) and not m["RW"]
+            for m in meta["Mounts"]
+        ):
+            raise ValueError("trust mount")
+        cfg = json.loads((base / "config").read_text())
+        hosts = [
+            (base / "id-host").read_text().strip(),
+            urlsplit(cfg["logout"]).hostname,
+        ]
+        if cfg["site"] != site:
+            raise ValueError()
+        value = validate(req["certs"])
+        if req["op"] in ("stage", "commit", "restore"):
+            write(path, bundle(value))
+            run("docker", "restart", name)
+            run("systemctl", "restart", "cube-edge-" + site)
+        elif req["op"] != "probe":
+            raise ValueError()
+        if (
+            run("docker", "inspect", "-f", "{{.State.Running}}", name).strip()
+            != b"true"
+        ):
+            raise RuntimeError()
+        with tarfile.open(
+            fileobj=io.BytesIO(run("docker", "cp", name + ":/cube.crt", "-"))
+        ) as tar:
+            content = tar.extractfile(tar.next()).read()
+        if content != path.read_bytes() or not content.endswith(value):
+            raise RuntimeError("stale bind")
+        verify(content, hosts)
+        print(
+            json.dumps(
+                dict(
+                    site=site,
+                    nonce=req["nonce"],
+                    op=req["op"],
+                    digest=hashlib.sha256(value).hexdigest(),
+                )
+            )
+        )
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--initial"] and "SSH_ORIGINAL_COMMAND" not in os.environ:
+        sys.stdout.buffer.write(bundle(validate([sys.stdin.read()])))
+    else:
+        main()

@@ -21,3 +21,17 @@ CREATE TABLE IF NOT EXISTS cert_mail (
 );
 GRANT SELECT, INSERT, UPDATE ON cert_events,cert_mail TO root;
 GRANT SELECT ON cert_events TO "cube-policy";
+
+CREATE TABLE IF NOT EXISTS cert_overlap (
+ event bigint REFERENCES cert_events(id), slug text NOT NULL, retiring jsonb NOT NULL,
+ incoming jsonb NOT NULL, until_at timestamptz NOT NULL, lifetime int NOT NULL,
+ PRIMARY KEY (event,slug)
+);
+CREATE TABLE IF NOT EXISTS cert_receipt (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, event bigint REFERENCES cert_events(id),
+ target text NOT NULL, check_name text NOT NULL, detail text NOT NULL,
+ at timestamptz NOT NULL DEFAULT now()
+);
+GRANT SELECT,INSERT,UPDATE,DELETE ON cert_overlap TO root;
+GRANT SELECT,INSERT ON cert_receipt TO root;
+GRANT SELECT ON cert_overlap,cert_receipt TO "cube-policy";

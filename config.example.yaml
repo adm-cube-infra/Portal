@@ -22,6 +22,9 @@ portal:
   ldap_base_dn: dc=cube,dc=test
   ldap_reader: ldap-reader
   admin_email: akadmin@example.test
+# 每行一台异机 Web 实例，填写实例 ID、SSH 地址、端口。与计算节点登记无关。
+web_trust: []
+#  - {site: ai0123456789abcdef0123, host: 192.0.2.20, port: 22}
 management: {dns: management, title: 管理节点, gid: 31103}
 ports: {ai: 3000, usage: 14885, overleaf: 8081, iam: 9000}
 smtp:

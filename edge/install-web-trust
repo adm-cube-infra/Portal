@@ -1,0 +1,32 @@
+#!/bin/bash
+# Run on a Web host after install-receiver. Public inputs only.
+set -euo pipefail
+umask 077
+test "$#" -eq 5
+site=$1
+[[ $site =~ ^(ai|usage|overleaf)[0-9a-f]{20}$ ]]
+[[ $2 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ]]
+where=/etc/cube-edge/$site
+test -f "$where/config"
+openssl verify -x509_strict -CAfile "$3" "$3"
+key=$(awk 'NR==1 {print $1" "$2}' "$4")
+[[ $key =~ ^ssh-ed25519\ [A-Za-z0-9+/]{68}$ ]]
+install -m755 "$(dirname "$0")/web-trust" /usr/local/sbin/cube-web-trust
+[[ $5 =~ ^[a-zA-Z0-9.-]+$ ]]
+printf '%s\n' "$5" >"$where/id-host"
+/usr/local/sbin/cube-web-trust --initial <"$3" >"$where/trust.new"
+chmod 644 "$where/trust.new"
+mv "$where/trust.new" "$where/trust.pem"
+printf '%s\n' "$2" >"$where/web-container"
+install -d -m700 /root/.ssh
+line="restrict,command=\"/usr/local/sbin/cube-web-trust\" $key"
+touch /root/.ssh/authorized_keys
+grep -qxF "$line" /root/.ssh/authorized_keys || printf '\n%s\n' "$line" >>/root/.ssh/authorized_keys
+mkdir -p "/etc/systemd/system/cube-edge-$site.service.d"
+cat >"/etc/systemd/system/cube-edge-$site.service.d/trust.conf" <<EOF
+[Service]
+BindReadOnlyPaths=$where/trust.pem:/run/cube-web-$site.pem
+Environment=CUBE_WEB_TRUST=/run/cube-web-$site.pem
+EOF
+systemctl daemon-reload
+systemctl restart "cube-edge-$site"

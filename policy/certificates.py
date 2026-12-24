@@ -141,7 +141,21 @@ def busy():
 def handle(actor, d):
     op = d["op"]
     if op == "list":
-        return dict(items=inventory(), events=events(), busy=busy())
+        with storage.connect(named=True) as db:
+            checks = db.execute(
+                """SELECT event,target,check_name,detail FROM cert_receipt
+                WHERE event=(SELECT max(id) FROM cert_events WHERE action='rotate') ORDER BY id"""
+            ).fetchall()
+            overlap = db.execute(
+                "SELECT slug,until_at::text FROM cert_overlap WHERE until_at>now() ORDER BY slug"
+            ).fetchall()
+        return dict(
+            items=inventory(),
+            events=events(),
+            busy=busy(),
+            checks=checks,
+            overlap=overlap,
+        )
     i = d["id"]
     if i not in LABELS or op not in ("view", "download", "rotate"):
         raise PermissionError
