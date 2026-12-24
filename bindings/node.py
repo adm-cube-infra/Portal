@@ -584,9 +584,37 @@ def run(d):
     return dict(ok=True, login=result)
 
 
+def install_trust(certs):
+    """Called by the management host via the pinned, forced SSH command."""
+    import ssl, tempfile
+    if certs is None:
+        return Path("/usr/local/share/ca-certificates/cube.crt").is_file()
+    if not isinstance(certs, list) or len(certs) not in (1, 2):
+        raise ValueError()
+    for cert in certs:
+        if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n",cert):
+            raise ValueError()
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations(cadata=cert)
+        if ctx.cert_store_stats()["x509_ca"] != 1:
+            raise ValueError()
+    path=Path("/usr/local/share/ca-certificates/cube.crt")
+    with tempfile.NamedTemporaryFile("w",dir=path.parent,delete=False) as f:
+        f.write("".join(certs))
+    staged=Path(f.name)
+    staged.chmod(0o644)
+    staged.replace(path)
+    subprocess.run(["update-ca-certificates"],check=True,capture_output=True,timeout=45)
+    subprocess.run(["systemctl","restart","sssd"],check=True,capture_output=True,timeout=45)
+    return path.read_text() == "".join(certs)
+
+
 if __name__ == "__main__":
     with (root / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.environ.get("SSH_ORIGINAL_COMMAND") == "cube-trust":
+            print(json.dumps(install_trust(json.loads(sys.stdin.buffer.read(16384)))))
+            sys.exit(0)
         recover = sys.argv[1:] == ["--recover"]
         try:
             if not recover and os.environ.get("SSH_ORIGINAL_COMMAND") != "cube-links":

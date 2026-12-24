@@ -227,6 +227,7 @@ install -m644 cube-portal/policy/{*.js,*.css,index.html} /usr/local/share/cube-s
 cp -r cube-sso/brand/assets/. /usr/local/share/cube-brand/
 chmod -R a+rX /usr/local/share/cube-brand
 install -m644 cube-portal/enforce/posix.py /usr/local/lib/cube-roles.py
+install -m644 cube-portal/policy/cube-cert* /etc/systemd/system/
 install -m644 cube-portal/{policy/cube-policy.service,enforce/cube-roles.service,push/cube-roles.timer} /etc/systemd/system/
 python3 - <<'PY'
 import json,secrets,sys
@@ -244,7 +245,7 @@ chmod 640 /etc/cube-policy/approved.json
 cd /usr/local/lib/cube-policy
 runuser -u cube-policy -- python3 -c 'import sys,storage,engine;storage.scalar("INSERT INTO revisions VALUES(1,%s) ON CONFLICT DO NOTHING RETURNING revision",(sys.stdin.read(),)) if not storage.scalar("SELECT count(*) FROM revisions") else None;print(engine.read()["revision"])' </root/lab/initial.json
 systemctl daemon-reload
-systemctl enable --now cube-policy.service cube-links-cleanup.timer
+systemctl enable --now cube-policy.service cube-links-cleanup.timer cube-cert.socket cube-cert.timer
 systemctl start cube-roles.service
 systemctl enable --now cube-roles.timer
 set -euo pipefail
@@ -536,3 +537,17 @@ nginx -t && systemctl reload nginx
 替换身份关联 socket 服务与清理单元，执行 `systemctl daemon-reload`、`systemctl enable --now cube-links-cleanup.timer`。重启已更新的策略、推送及站点接收服务。验收时先检查每站启用探测，再用非管理员隔离账号逐站预览、关联、冻结和恢复。检查其他站点不受影响。超时查门户审计与 `journalctl -u cube-links-cleanup.service`，等待结果确认，禁止直接清空等待记录。
 
 在应用管理里编辑待启用或已启用 Usage 的管理范围。手动选择可留空，全部模式包括以后接入的计算节点。移除会清除本实例对应的单节点规则并终止 Cube 记录共享，保留历史归属。已有全局管理权限覆盖新范围。查看变更预览，确认后核对策略生效，再测试重新加入。采集器需要另外部署。
+
+## 内部证书验收
+
+使用同一版本系列的 SSO 首装指南。确认 M 上存在 /root/lab/cube-sso/bootstrap/pki.py、ca.key、ca.crt、tls.crt 和 tls.key。证书服务依赖本机 PostgreSQL、Docker 和 systemd，随上面的门户安装命令启用。核对以下状态。
+
+```bash
+systemctl is-active cube-cert.socket cube-cert.timer
+systemctl start cube-cert.service
+journalctl -u cube-cert.service -n 10 --no-pager
+```
+
+用超级管理员登录门户，进入授权管理 → 证书管理。初装有四张内部证书，使用标准路径在 M 部署 Usage 后增加三张 MySQL 证书。Web 泛域名证书继续由 Nginx 独立维护。普通成员和委派管理员均无证书入口。证书服务复用门户 SMTP 设置。隔离收件箱只记录到期邮件的收件事件，不转发。
+
+建议先在隔离环境验证轮换，保留本地 root 登录。更换根 CA 前检查节点均在线、同机 Web 服务和计算节点安装包均使用当前版本。更换后测试全新浏览器登录、各节点 LDAPS 查询和应用登录。异机 Web、非标准数据库卷和自定义信任链需要管理员另行分发或轮换。详见[证书运维](https://github.com/adm-cube-infra/Docs/blob/main/superadmin-guide/certificates.md)。

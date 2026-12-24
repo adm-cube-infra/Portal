@@ -1,0 +1,11 @@
+[Unit]
+Description=Cube certificate request
+[Service]
+EnvironmentFile=/etc/cube-policy/domains.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-policy/certificates.py request
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+LimitCORE=0
+RuntimeMaxSec=55

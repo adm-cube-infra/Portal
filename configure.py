@@ -196,6 +196,10 @@ def generate(cfg):
         len({a.get("dns", a["id"]) for a in catalog}) == len(catalog),
         "duplicate application name",
     )
+    edit("policy/cert_rotate.py", {
+        "SSH_PORT = 22": "SSH_PORT = " + str(p["ssh_port"]),
+        "LDAP_PORT = 636": "LDAP_PORT = " + str(p["ldap_port"]),
+    })
     edit("policy/modules.py", {"9444": p["edge_port"]})
     edit("edge/module.nginx", {"9444": p["edge_port"]})
     edit(

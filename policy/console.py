@@ -58,16 +58,13 @@ def binding_status(revision):
         )
 
 
-tls = ssl.create_default_context()
-
-
 reader = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "reader").read_text())[
     "token"
 ]
 
 
-def get(path, cookie=None):
-    conn = http.client.HTTPSConnection("192.0.2.229", context=tls, timeout=5)
+def get(path, cookie=None, *, hostname=None):
+    conn = http.client.HTTPSConnection(hostname or "192.0.2.229", context=ssl.create_default_context(), timeout=5)
     try:
         conn.request(
             "GET",
@@ -399,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = personal.handle(route, data, actor, get, e.read())
                 return self.reply(200, result)
             writing = route in {"account", "save", "display-name", "avatar", "note"}
-            if route in {"nodes","modules"} and data.get("op") != "list":
+            if route in {"nodes","modules","certificates"} and data.get("op") != "list":
                 writing = True
             with lock if writing else nullcontext():
                 if writing and ops.records(True):
@@ -415,6 +412,15 @@ class Handler(BaseHTTPRequestHandler):
                 root = u["is_superuser"] and (e.owner(u) or mine["iam_root"]["value"])
                 if u["is_superuser"] and not root:
                     raise PermissionError()
+                if route == "certificates":
+                    if not root:
+                        raise PermissionError
+                    import certificates
+                    return self.reply(200, certificates.request(data, u["username"]))
+                if route in {"nodes","modules"} and writing and storage.scalar(
+                    "SELECT EXISTS(SELECT 1 FROM cert_events WHERE phase NOT IN ('done','failed','rolled_back'))"
+                ):
+                    raise ValueError("请等待证书变更完成")
                 if route == "modules":
                     import modules
                     if not root:
@@ -853,10 +859,11 @@ class Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
 
 
-path = Path("/run/cube-policy/admin.sock")
-path.unlink(missing_ok=True)
-threading.Thread(target=recover, daemon=True).start()
-threading.Thread(target=retry_native, daemon=True).start()
-with Server(str(path), Handler) as server:
-    path.chmod(0o666)
-    server.serve_forever()
+if __name__ == "__main__":
+    path = Path("/run/cube-policy/admin.sock")
+    path.unlink(missing_ok=True)
+    threading.Thread(target=recover, daemon=True).start()
+    threading.Thread(target=retry_native, daemon=True).start()
+    with Server(str(path), Handler) as server:
+        path.chmod(0o666)
+        server.serve_forever()

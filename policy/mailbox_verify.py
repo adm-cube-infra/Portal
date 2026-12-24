@@ -64,12 +64,7 @@ def send(actor, target, email):
         f"正在为 {target} 验证邮箱。验证码为 {code}，10 分钟内有效。如非本人确认，请忽略。"
     )
     try:
-        with smtplib.SMTP(cfg["host"], cfg["port"], timeout=8) as smtp:
-            if cfg.get("mode") != "sink" or cfg["host"] != "127.0.0.1":
-                smtp.starttls(context=ssl.create_default_context())
-                if cfg.get("user"):
-                    smtp.login(cfg["user"], cfg["password"])
-            smtp.send_message(msg)
+        deliver(cfg, msg)
     except (OSError, smtplib.SMTPException):
         with storage.connect() as db:
             db.execute(
@@ -94,3 +89,12 @@ def consume(actor, target, email, code):
             ok = True
     if not ok:
         raise ValueError("验证码无效或已过期，请核对邮箱与验证码。")
+
+
+def deliver(cfg, msg):
+    with smtplib.SMTP(cfg["host"], cfg["port"], timeout=8) as smtp:
+        if cfg.get("mode") != "sink" or cfg["host"] != "127.0.0.1":
+            smtp.starttls(context=ssl.create_default_context())
+            if cfg.get("user"):
+                smtp.login(cfg["user"], cfg["password"])
+        smtp.send_message(msg)

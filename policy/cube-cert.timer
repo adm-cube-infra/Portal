@@ -1,0 +1,7 @@
+[Unit]
+Description=Check internal certificate expiry and recover interrupted changes
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1h
+[Install]
+WantedBy=timers.target

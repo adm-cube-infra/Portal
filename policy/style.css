@@ -1294,3 +1294,13 @@ footer {
 #module-add{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:.9rem;align-items:end}
 #module-add input:not([type=checkbox]),#module-add select{width:100%;display:block;margin-top:.35rem}
 .module-buttons,#module-sources{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.8rem}
+#cert-dialog{width:min(960px,95vw);max-height:88vh;overflow:auto}
+#cert-dialog section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:1rem;margin:1rem 0}
+#cert-dialog article{border:1px solid var(--line);border-radius:14px;padding:1rem;background:var(--surface);overflow-wrap:anywhere}
+#cert-dialog h3{display:flex;align-items:center;justify-content:space-between;gap:.4rem;margin:0}
+#cert-dialog small{font-weight:500;background:var(--active);color:var(--accent);border-radius:12px;padding:3px 8px}
+#cert-dialog .due{background:var(--warning-bg);color:var(--warning-ink)}
+.cert-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:1rem}
+.cert-actions button{font-size:.83rem;padding:.35rem .54rem}
+#cert-preview{max-width:95vw;max-height:80vh;overflow:auto}
+#cert-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}

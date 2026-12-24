@@ -1,0 +1,13 @@
+[Unit]
+Description=Cube certificate renewal and expiry notices
+After=docker.service postgresql.service cube-policy.service
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/cube-policy/domains.env
+LoadCredential=smtp:/root/lab/guard/smtp
+LoadCredential=reader:/root/lab/guard/config
+LoadCredential=nodes:/etc/cube-policy/nodes.json
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-policy/certificates.py work
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=30min

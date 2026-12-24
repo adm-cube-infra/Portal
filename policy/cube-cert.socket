@@ -1,0 +1,9 @@
+[Unit]
+Description=Cube internal PKI
+[Socket]
+ListenStream=/run/cube-cert.sock
+SocketUser=cube-policy
+SocketMode=0600
+Accept=yes
+[Install]
+WantedBy=sockets.target

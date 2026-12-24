@@ -12,6 +12,9 @@ inbox = {}
 class Sink:
     async def handle_DATA(self, server, session, envelope):
         mail = BytesParser(policy=default).parsebytes(envelope.content)
+        if str(mail["Subject"]).startswith("Cube ID 内部证书"):
+            print("Certificate reminder received", flush=True)
+            return "250 Captured"
         code = re.search(r"\b[0-9]{8}\b", mail.get_content())
         if not code:
             return "550 Bad test message"

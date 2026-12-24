@@ -189,6 +189,8 @@ async function load(message = "") {
       personal: location.pathname === "/" && !new URLSearchParams(location.search).has("node"),
     });
     $("#module-open").hidden = $("#bindings-open").hidden = Boolean(state.personal || state.delegated);
+    $("#cert-open").hidden = Boolean(state.personal || state.delegated);
+    if (!$("#cert-open").hidden && location.hash === "#certificates") $("#cert-open").click();
     if (state.personal) return personal();
     monitor();
     document.title = "角色与策略 · Cube ID";
@@ -1321,4 +1323,88 @@ $("#node-cards").onclick=e=>{
   $("#module-close").onclick=()=>dialog.close();
   $("#module-compute").onclick=()=>{dialog.close();$("#nodes-open").click()};
   dialog.onclose=()=>{pendingDevice=null;conceal();clearTimeout(timer);$("#module-config").textContent="";$("#module-config").hidden=true};
+})();
+
+// Private material is never embedded in the listing, audit, URL or local storage.
+(() => {
+  const dialog = document.createElement("dialog");
+  dialog.id = "cert-dialog";
+  dialog.setAttribute("aria-label","证书管理");
+  dialog.innerHTML = `<div class="bar"><h2>内部证书</h2><button data-refresh>刷新</button><button data-close>关闭</button></div>
+    <div role="status"></div><section></section><details><summary>操作记录</summary><div></div></details>`;
+  document.body.append(dialog);
+  const list=dialog.querySelector("section"), info=dialog.querySelector('[role="status"]');
+  const stage={queued:"已提交",running:"正在签发",distributing:"正在分发",verifying:"正在验证",recovering:"正在回滚",done:"已完成",rolled_back:"已回滚",blocked:"等待恢复",failed:"未执行"};
+  const actions={rotate:"轮换","view-cert":"查看证书","view-key":"查看私钥","download-key":"下载私钥","download-cert":"下载证书"};
+  let timer, items=[], busy=false, generation=0;
+  const api = body => request("certificates",body);
+  const date = s => new Date(s).toLocaleDateString("zh-CN");
+  const box=document.createElement("dialog");
+  box.id="cert-preview";
+  box.innerHTML='<h3></h3><pre></pre><button>关闭</button>';
+  document.body.append(box);
+  box.querySelector("button").onclick=()=>box.close();
+  box.onclose=()=>box.querySelector("pre").textContent="";
+  window.addEventListener("pagehide",()=>{box.close();dialog.close()});
+  async function load(){
+    const round=++generation;
+    clearTimeout(timer);
+    try{
+      const data=await api({op:"list"});
+      if (round!==generation||!dialog.open)return;
+      items=data.items; busy=data.busy;
+      const latest=data.events.find(e=>e.action==="rotate");
+      info.textContent=latest ? "最近轮换 · "+latest.target+" · "+stage[latest.phase] : "";
+      list.innerHTML=items.map((c,k)=>{
+        const days=Math.ceil((Date.parse(c.end)-Date.now())/86400000);
+        if (c.error) return `<article><h3>${esc(c.label)}</h3>${esc(c.error)}</article>`;
+        return `<article data-index="${k}"><h3>${esc(c.label)} <small class="${days<=180?'due':''}">${days<=0?'已过期':days+' 天'}</small></h3>
+          <p>${date(c.start)} — ${date(c.end)}</p>
+          <details><summary>签发者与指纹</summary><p>${esc(c.issuer)}</p><code>${esc(c.fp)}</code></details>
+          <div class="cert-actions">${Object.entries(actions).map(([name,label])=>`<button data-action="${name}" ${busy?'disabled':''}>${label}</button>`).join("")}</div></article>`;
+      }).join("");
+      dialog.querySelector("details:last-child > div").innerHTML=data.events.map(e=>`<p>${esc(e.at.slice(0,19))} · ${esc(e.actor)} · ${esc(e.target)} · ${actions[e.action]} · ${stage[e.phase]}</p>`).join("");
+      if (busy) timer=setTimeout(load,2200);
+    }catch(e){info.textContent=e.message;if(busy&&dialog.open)timer=setTimeout(load,3500)}
+  }
+  $("#cert-open").onclick=()=>{
+    if (!dialog.open)dialog.showModal();
+    info.textContent="正在读取证书…";load();
+  };
+  dialog.onclose=()=>{clearTimeout(timer);generation++;items=[];list.replaceChildren();if(location.hash==="#certificates")history.replaceState(null,"",location.pathname)};
+  dialog.onclick=async ev=>{
+    const b=ev.target.closest("button");
+    if (!b)return;
+    if (b.hasAttribute("data-close"))return dialog.close();
+    if (b.hasAttribute("data-refresh"))return load();
+    if (!b.dataset.action||busy)return;
+    const c=items[b.closest("article").dataset.index];
+    const [op,part]=b.dataset.action.split("-");
+    const round=generation;
+    if(op==="rotate"){
+      const scope=c.id==="ca"?"将更换内部 CA 和 TLS，并分发到所有计算节点。仅限 Web 服务同机部署，连接可能短暂中断。":
+        c.id.startsWith("mysql")?"将一起更换 MySQL CA、服务端及客户端证书。":
+        c.id==="tls"?"将重载 Nginx 与 LDAPS。":"签名密钥将更换，已有令牌可能失效。";
+      if(!confirm(c.label+"\n"+scope+"\n确认轮换？"))return;
+      busy=true;
+      list.querySelectorAll("button").forEach(v=>v.disabled=true);
+    }
+    if(part==="key"&&!confirm("确认"+actions[b.dataset.action]+"？本次操作将记录在审计日志中。"))return;
+    b.disabled=true;
+    try{
+      const r=await api({op,part,id:c.id,fp:c.fp});
+      if(!dialog.open||round!==generation)return;
+      if(op==="rotate")return load();
+      if(op==="download"){
+        const a=document.createElement("a");
+        a.href=URL.createObjectURL(new Blob([r.pem],{type:"application/x-pem-file"}));
+        a.download=c.id+(part==="key"?".key":".crt");a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+      }else{
+        box.querySelector("h3").textContent=c.label+" · "+actions[b.dataset.action];
+        box.querySelector("pre").textContent=r.pem;box.showModal();
+      }
+    }catch(e){if(op==="rotate")await load();info.textContent=e.message}
+    finally{b.disabled=false}
+  };
 })();
