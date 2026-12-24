@@ -41,6 +41,18 @@ class ConfigTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode == 0, success, result.stderr)
 
+    def test_service_name(self):
+        self.data["portal"]["ldap_reader"] = "CUBE_DIRECTORY_2"
+        self.render()
+        for f in ['bootstrap/portal.py', 'bindings/node.py', 'management/ssh/sssd.conf', 'policy/cert_checks.py']:
+            self.assertIn("CUBE_DIRECTORY_2", (self.target / f).read_text())
+
+    def test_reject_invalid_service_names(self):
+        for name in ("CUBE_Lower", "CUBE@LDAP", "CUBE_", "CUBE_WEB_LOGOUT", "CUBE__X"):
+            with self.subTest(name=name):
+                self.data["portal"]["ldap_reader"] = name
+                self.render(False)
+
     def test_management_without_compute(self):
         self.data["portal"].update(recovery_user="rescue", tunnel_port=3222, ldap_port=1636)
         self.render()

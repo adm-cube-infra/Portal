@@ -67,6 +67,13 @@ def main():
     if not re.fullmatch("(ai|usage|overleaf)[a-f0-9]{20}", site):
         raise ValueError()
     base = Path("/etc/cube-edge") / site
+    if req["op"] in ("key-probe","key-install"):
+        sys.path.insert(0,"/usr/local/lib/cube-policy")
+        import site_keys
+        with (base / "web-lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            print(json.dumps(site_keys.apply(req)))
+        return
     name = (base / "web-container").read_text().strip()
     if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]+", name):
         raise ValueError()

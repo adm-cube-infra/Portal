@@ -1304,3 +1304,12 @@ footer {
 .cert-actions button{font-size:.83rem;padding:.35rem .54rem}
 #cert-preview{max-width:95vw;max-height:80vh;overflow:auto}
 #cert-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+
+.policy-impact { border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;overflow-wrap:anywhere }
+.impact-controls { display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 }
+.impact-controls > * { flex:1 1 7em;min-width:0;max-width:100% }
+.impact-list { max-height: min(45vh,400px); overflow:auto }
+.impact-list article { border-top:1px solid var(--line);padding:10px 2px }
+.impact-list article div { margin-top:7px;font-size:13px }
+.policy-impact small {display:block;margin-top:3px}
+.policy-impact [hidden] { display:none!important }

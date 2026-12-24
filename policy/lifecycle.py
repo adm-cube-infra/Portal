@@ -59,9 +59,9 @@ def change(data, actor, people, config, allowed, commit):
         username = data["username"]
         name = data["name"].strip() or username
         password = data["password"]
-        if not re.fullmatch("[a-z][a-z0-9_-]{2,30}", username):
+        if not e.valid_username(username):
             raise ValueError(
-                "用户名须以小写字母开头，由 3 至 31 位小写字母、数字、下划线或短横线组成。"
+                "用户名须为 3 至 31 位，小写字母开头，只能使用小写字母、数字、下划线和短横线。请避开系统保留前缀。"
             )
         if len(name) > 64 or not name.isprintable():
             raise ValueError("请填写有效姓名。")
@@ -75,8 +75,6 @@ def change(data, actor, people, config, allowed, commit):
             raise ValueError("初始密码需为 12 至 128 位可见字符，首尾不能有空格。")
         if any(config["defaults"].get(k) for k in e.PROTECTED):
             raise ValueError("全局默认包含受保护权限，请先由超级管理员调整。")
-        if username.startswith(("cube-", "authentik-")):
-            raise ValueError("该用户名已被系统保留。")
         payload.update(username=username, name=name, password=password)
     else:
         required = {"version", "action", "id", "confirm"}

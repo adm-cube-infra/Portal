@@ -183,7 +183,7 @@ def secret(app, purpose):
     if len(key) < 32:
         raise ValueError("未初始化应用凭据")
     return hmac.new(
-        key, (app["instance"] + ":" + purpose).encode(), hashlib.sha256
+        key, (app.get("keyRef",app["instance"]) + ":" + purpose).encode(), hashlib.sha256
     ).hexdigest()
 
 
@@ -249,6 +249,21 @@ def plan(current, data, engine):
             raise ValueError("应用已移除或不存在")
         if op == "scope":
             impact = change_scope(item, data, new, engine.COMPUTE)
+        elif op in ("relocate", "rekey"):
+            if item["phase"] not in ("ready","disabled","maintenance"):
+                raise ValueError("请先让应用进入维护，再修改接入信息")
+            if op == "rekey":
+                item["keyRef"] = str(uuid4())
+            else:
+                replacement = descriptor(item | {
+                    "ip": data.get("ip"), "origin": data.get("origin"),
+                    "redirect": data.get("redirect"), "receiver": data.get("receiver"),
+                    "publicOrigin": data.get("publicOrigin")}, engine.COMPUTE)
+                if bool(item.get("published")) != bool(replacement.get("published")):
+                    raise ValueError("变更地址时需保留当前内外网接入范围")
+                for key in ("origin","links","publicOrigin","callback","publicCallback","receiver","radiusIp"):
+                    if key in replacement:
+                        item[key]=replacement[key]
         elif op == "rename":
             item["title"] = title(data.get("title"))
         elif op in TRANSITIONS[item["phase"]]:
@@ -364,6 +379,9 @@ def manage(data, current, actor, commit):
         import lifecycle
         if not lifecycle.directory({"action": "radius-ready"}).get("ok"):
             raise ValueError("RADIUS 服务未就绪，请检查 Cube BMC")
+    if data["op"]=="rekey" and item.get("receiver") and item["phase"]!="ready":
+        import certificates
+        certificates.request(dict(op="key-probe",id=item["id"]),actor)
     if data["op"] == "enable" and item.get("receiver"):
         preflight(item)
     return dict(
@@ -379,7 +397,7 @@ def project_directory(cfg):
     event = cfg.get("module_event", {})
     if event.get("revision") != cfg["revision"] or event.get("op") not in (
         "register",
-        "rename",
+        "rename", "relocate", "rekey",
         "remove",
     ):
         return
@@ -388,6 +406,10 @@ def project_directory(cfg):
         return
     import lifecycle
 
+    if event["op"]=="rekey" and app.get("receiver") and app["phase"]!="ready":
+        import certificates
+        certificates.request(dict(op="key-install",id=app["id"]),cfg["actor"])
+        preflight(app)
     result = lifecycle.directory(
         dict(action="module", app=app, secret=radius_secret(app) if app.get("radiusIp") else secret(app, "oidc"))
     )

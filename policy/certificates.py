@@ -139,7 +139,11 @@ def busy():
 
 
 def handle(actor, d):
+    import service_keys as keys
     op = d["op"]
+    if op in ("key-probe","key-install"):
+        import web_trust
+        return web_trust.site_keys(d)
     if op == "list":
         with storage.connect(named=True) as db:
             checks = db.execute(
@@ -150,28 +154,29 @@ def handle(actor, d):
                 "SELECT slug,until_at::text FROM cert_overlap WHERE until_at>now() ORDER BY slug"
             ).fetchall()
         return dict(
-            items=inventory(),
+            items=[*inventory(),*keys.inventory()],
             events=events(),
             busy=busy(),
             checks=checks,
             overlap=overlap,
         )
     i = d["id"]
-    if i not in LABELS or op not in ("view", "download", "rotate"):
+    credential = i in keys.LABELS
+    if not (credential or i in LABELS) or op not in ("view", "download", "rotate"):
         raise PermissionError
     if busy():
         return dict(error="请等待上一笔证书操作完成")
-    fp = describe(i, read(i)[0])["fp"]
+    fp = keys.fingerprint(keys.read(i)) if credential else describe(i, read(i)[0])["fp"]
     if d.get("fp") != fp:
         return dict(error="证书已变更，请刷新并重新确认")
     if op == "rotate":
-        if i == "ca" and storage.scalar(
+        if i in ("ca","key-ldap","key-ssh") and storage.scalar(
             "SELECT EXISTS(SELECT 1 FROM enrolled WHERE phase NOT IN ('active','removed'))"
         ):
             return dict(error="请先完成节点接入或维护")
         action, phase = "rotate", "queued"
     else:
-        if d["part"] not in ("key", "cert"):
+        if d["part"] not in (("key",) if credential else ("key","cert")):
             raise PermissionError
         action, phase = op + "-" + d["part"], "done"
     seq = storage.scalar(
@@ -184,6 +189,11 @@ def handle(actor, d):
             ["systemctl", "start", "--no-block", "cube-cert.service"], check=True
         )
         return dict(id=seq)
+    if credential:
+        raw = keys.read(i)
+        if keys.fingerprint(raw) != fp:
+            raise ValueError
+        return dict(pem=raw)
     from pki import unpack
 
     pair = read(i, True)

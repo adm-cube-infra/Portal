@@ -211,7 +211,7 @@ def generate(cfg):
     edit("policy/cert_checks.py", {
         'LDAP_PORT = 636': 'LDAP_PORT = '+str(p["ldap_port"]),
         'LDAP_BASE = "dc=cube,dc=test"': 'LDAP_BASE = '+json.dumps(p["ldap_base_dn"]),
-        'LDAP_READER = "ldap-reader"': 'LDAP_READER = '+json.dumps(p["ldap_reader"]),
+        'LDAP_READER = "CUBE_LDAP_READER"': 'LDAP_READER = '+json.dumps(p["ldap_reader"]),
         'PORTAL_SLUG = "portal"': 'PORTAL_SLUG = '+json.dumps(p["issuer_slug"]),
         'PORTAL_CLIENT = "portal"': 'PORTAL_CLIENT = '+json.dumps(p["client_id"]),
     })
@@ -275,20 +275,28 @@ def generate(cfg):
         re.fullmatch(r"dc=[a-zA-Z0-9-]+(,dc=[a-zA-Z0-9-]+)*", p["ldap_base_dn"]),
         "ldap_base_dn",
     )
+    reader = p["ldap_reader"]
+    check(
+        isinstance(reader, str) and len(reader) <= 31
+        and re.fullmatch(r"CUBE_[A-Z0-9]+(?:_[A-Z0-9]+)*", reader)
+        and reader not in {"CUBE_STATUS_READER", "CUBE_POSIX_ROLES", "CUBE_WEB_LOGOUT"},
+        "invalid Cube LDAP service name",
+    )
+    edit("bootstrap/portal.py", {"CUBE_LDAP_READER": reader})
     ldap = "ldaps://id" + suffix + "." + internal
     edit(
         "bindings/node.py",
         {
             ldap: ldap + ":" + str(p["ldap_port"]),
             "dc=cube,dc=test": p["ldap_base_dn"],
-            "ldap-reader": word(p["ldap_reader"]),
+            "CUBE_LDAP_READER": word(p["ldap_reader"]),
         },
     )
     recovery = p["recovery_user"]
     check(re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", recovery), "recovery_user")
     edit("management/install", {"@RECOVERY@": recovery})
-    directory = {"dc=cube,dc=test": p["ldap_base_dn"], "ldap-reader": word(p["ldap_reader"])}
-    edit("management/ssh/activate", {**directory, "recovery=user": "recovery=" + recovery})
+    directory = {"dc=cube,dc=test": p["ldap_base_dn"], "CUBE_LDAP_READER": word(p["ldap_reader"])}
+    edit("management/ssh/activate", {"dc=cube,dc=test": p["ldap_base_dn"], "recovery=user": "recovery=" + recovery})
     edit("management/ssh/sssd.conf", {**directory, ldap: ldap + ":" + str(p["ldap_port"])})
     port = p["tunnel_port"]
     edit("management/ssh/sshd.conf", {"Port 2222": f"Port {port}"})

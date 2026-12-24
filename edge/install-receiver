@@ -24,6 +24,10 @@ unit="cube-edge-$site"
 user="ce-${site: -20}"
 dir="/etc/cube-edge/$site"
 install -d -m700 "$dir"
+install -d /usr/local/lib/cube-policy
+install -m644 "$(dirname "$0")/site_keys.py" /usr/local/lib/cube-policy/
+realpath "$(dirname "$1")" >"$dir/app-path"
+if [[ $site == overleaf* ]];then echo "${CUBE_STATUS_PATH:-/etc/nginx/ov-status.inc}" >"$dir/status-path";fi
 install -m600 "$1" "$dir/config"
 install -m600 "$2" "$dir/cert"
 install -m600 "$3" "$dir/key"

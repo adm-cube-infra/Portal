@@ -8,7 +8,7 @@ from web_trust import receipt
 
 LDAP_PORT = 636
 LDAP_BASE = "dc=cube,dc=test"
-LDAP_READER = "ldap-reader"
+LDAP_READER = "CUBE_LDAP_READER"
 PORTAL_CLIENT = "portal"
 PORTAL_SLUG = "portal"
 
@@ -65,7 +65,7 @@ def directory():
             "/root/lab/reader.secret",
             "-b",
             LDAP_BASE,
-            "(cn=akadmin)",
+            f"(cn={LDAP_READER})",
             "cn",
         ],
         capture_output=True,
@@ -77,7 +77,7 @@ def directory():
             LDAPTLS_CACERT="/usr/local/share/ca-certificates/cube.crt",
         ),
     )
-    require(b"cn: akadmin" in result.stdout.splitlines())
+    require(f"cn: {LDAP_READER}".encode() in result.stdout.splitlines())
 
 
 def redirect(url, client, callback):

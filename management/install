@@ -59,5 +59,4 @@ visudo -c >/dev/null
 systemctl reload ssh
 systemctl restart cube-push
 systemctl start cube-local-proof.service
-getent passwd akadmin
 systemctl is-active ssh sssd cube-push

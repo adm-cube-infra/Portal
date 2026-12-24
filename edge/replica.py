@@ -325,7 +325,7 @@ def instance_snapshot(app, grants, sessions, report=None):
 
 
 def deliver_instance(item, grants, sessions, master):
-    uid = item["instance"]
+    uid = item.get("keyRef",item["instance"])
 
     def derive(purpose):
         return hmac.new(

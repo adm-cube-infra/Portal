@@ -273,6 +273,14 @@ def work():
             JOURNAL.unlink(missing_ok=True)
             return
         seq, i, status, fp = row
+        if i.startswith("key-"):
+            import service_keys
+            try:
+                service_keys.rotate(seq,i,status,fp)
+            except Exception as exc:
+                web_trust.receipt(seq,i,"轮换中止",type(exc).__name__)
+                phase(seq,"blocked" if JOURNAL.exists() else "failed")
+            return
         try:
             if status != "queued":
                 recover(seq)

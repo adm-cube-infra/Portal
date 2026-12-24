@@ -7,6 +7,7 @@ sys.path.insert(0, "/usr/local/lib/cube-policy")
 import engine as e
 
 data = json.loads(sys.stdin.buffer.readline(8192))
+data["pinned"] = e.OWNER
 data["protected_groups"] = [e.TARGETS[k] for k in e.PROTECTED]
 if data.get("action") == "sync-native":
     # Only read the current policy locally. Never trust a caller-supplied member list.
@@ -53,9 +54,14 @@ elif data.get("action") == "sync-external":
         if not e.COMPUTE[n].get("directoryGroups")
     }
     data["enabled"] = {n: cfg["node_public"][n] for n in data["members"]}
+elif data.get("action") == "module":
+    if data["app"] not in e.read().get("modules", []):
+        raise PermissionError()
 elif data.get("action") == "create":
     reserved = json.loads(Path("/etc/cube-policy/reserved.json").read_text())
-    if data["username"] in reserved["names"]:
+    if not e.valid_username(data["username"]) or data["username"].casefold() in {
+        value.casefold() for value in reserved["names"]
+    }:
         print(json.dumps({"error": "该账号已被系统保留。"}))
         sys.exit()
     data["reserved_numbers"] = reserved["numbers"]

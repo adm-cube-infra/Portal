@@ -109,7 +109,7 @@ def build():
             ),
         ]
     )
-    for i, u in enumerate(["cube-status-reader", "cube-posix-roles"]):
+    for i, u in enumerate(["CUBE_STATUS_READER", "CUBE_POSIX_ROLES"]):
         a.append(
             entry(
                 "core.user",
@@ -145,14 +145,14 @@ def build():
             dict(identifier=u),
             dict(user=users[u]["pk"], expiring=False, intent="api"),
         )
-        for u in ["cube-status-reader", "cube-posix-roles"]
+        for u in ["CUBE_STATUS_READER", "CUBE_POSIX_ROLES"]
     ]
     a += [
         entry(
             "policies_expression.expressionpolicy",
             dict(name="ldap access"),
             dict(
-                expression='return request.user.username == "ldap-reader" or ak_is_group_member(request.user, name="cube-compute")'
+                expression='return request.user.username == "CUBE_LDAP_READER" or ak_is_group_member(request.user, name="cube-compute")'
             ),
         ),
     ]
@@ -166,9 +166,9 @@ def build():
     }
     assert len(groups) == len(group_names)
     (H / "posix").write_text(
-        json.dumps(dict(groups=groups, token=token("cube-posix-roles")))
+        json.dumps(dict(groups=groups, token=token("CUBE_POSIX_ROLES")))
     )
-    (H / "config").write_text(json.dumps(dict(token=token("cube-status-reader"))))
+    (H / "config").write_text(json.dumps(dict(token=token("CUBE_STATUS_READER"))))
 
 
 build()
@@ -179,7 +179,7 @@ build()
 )
 
 role = "Cube web session logout"
-name = "cube-web-logout"
+name = "CUBE_WEB_LOGOUT"
 apply(
     "session-role",
     [

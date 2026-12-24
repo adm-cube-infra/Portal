@@ -43,7 +43,7 @@
     const users = Object.fromEntries(
       entries(state.users).map(([k, u]) => [k, u.username]),
     );
-    if (state.bindingOwner) users[state.bindingOwner] = "akadmin";
+    if (state.bindingOwner) users[state.bindingOwner] = state.emailTargets[state.bindingOwner];
     users[state.actorId] = state.username;
     dialog.innerHTML = `<div class="link-line"><h2>身份关联</h2><button id="link-exit">关闭</button></div>
     <div class="link-line"><select id="link-user" aria-label="Cube ID">${options(Object.fromEntries(entries(users).map(([key, username]) => [key, userLabel(key) || username])))}</select><select id="link-app" aria-label="应用">${options(apps)}</select><button id="link-events">操作记录</button></div><section id="link-results" aria-live="polite"></section>`;

@@ -3,6 +3,7 @@ Description=Cube certificate request
 [Service]
 EnvironmentFile=/etc/cube-policy/domains.env
 ExecStart=/usr/bin/python3 -I /usr/local/lib/cube-policy/certificates.py request
+LoadCredential=modules:/etc/cube-policy/module-key
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

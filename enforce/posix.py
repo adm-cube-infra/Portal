@@ -127,6 +127,7 @@ tmp.write_text(
             instances=[
                 {
                     **{k: a[k] for k in ("id", "instance", "kind", "receiver", "phase", "origin")},
+                    "keyRef": a.get("keyRef", a["instance"]),
                     "sources": sorted(n for n in engine.USAGE_SCOPES.get(a["id"], {})
                                       if not engine.COMPUTE[n].get("retired"))
                 }

@@ -318,7 +318,8 @@ def run(d):
         return dict(ready=True)
     name = d["name"]
     if (
-        not valid.fullmatch(name)
+        not re.fullmatch(r"[a-z][a-z0-9_-]{2,30}", name)
+        or name.casefold().startswith(("cube_", "cube-", "authentik-"))
         or name in protected
         or re.fullmatch(r"(?:usage|cube-watch)[0-9]+", name)
         or Path("/etc/cube-node").read_text().strip() != d["app"]
@@ -457,7 +458,7 @@ def run(d):
             "-H",
             "ldaps://id-test.internal.example.org",
             "-D",
-            "cn=ldap-reader,ou=users,dc=cube,dc=test",
+            "cn=CUBE_LDAP_READER,ou=users,dc=cube,dc=test",
             "-y",
             "/root/lab/reader",
             "-b",
@@ -584,6 +585,97 @@ def run(d):
     return dict(ok=True, login=result)
 
 
+def service_key(d):
+    """Restricted rotation channel. No arbitrary paths or commands."""
+    import tempfile
+
+    def atomic(path, text):
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        Path(f.name).replace(path)
+
+    op = d["op"]
+    if op in ("node-stage","node-switch","node-revert","node-finish"):
+        import shutil
+        cache=Path("/root/lab/pre-cache")
+        tmp=root/"keys"
+        if d["node"]!=Path("/etc/cube-node").read_text().strip():
+            raise ValueError()
+        if op=="node-finish":
+            if tmp.exists():
+                shutil.rmtree(tmp)
+            return True
+        paths={"watch":Path("/etc/cube-push/key"),"client":Path("/etc/cube-telemetry")}
+        if d["collect"]:
+            paths.update(stream=Path("/etc/adm-accounting/stream"),collector=Path("/etc/adm-accounting/secrets/collector"))
+        if op=="node-stage":
+            if tmp.exists():
+                raise RuntimeError("unfinished key change")
+            tmp.mkdir()
+            result={}
+            for name,path in paths.items():
+                atomic(tmp/(name+".old"),path.read_text())
+                if name in ("client","collector"):
+                    if not re.fullmatch("[a-f0-9]{64}",d[name]):
+                        raise ValueError()
+                    atomic(tmp/name,d[name])
+                else:
+                    subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",tmp/name],check=True)
+                    result[name]=" ".join((tmp/(name+".pub")).read_text().split()[:2])
+            return result
+        for name,path in paths.items():
+            value=(tmp/(name+(".old" if op=="node-revert" else ""))).read_text()
+            atomic(path,value)
+            if name!="collector":
+                atomic(cache/name,value)
+            if name in ("watch","stream"):
+                atomic(cache/(name+".pub"),subprocess.check_output(["ssh-keygen","-y","-f",path],text=True))
+        units=["cube-agent"]
+        if d["collect"]:
+            units+=["cube-forward","accounting-collector"]
+        subprocess.run(["systemctl","restart",*units],check=True,capture_output=True,timeout=45)
+        return True
+    if op == "probe":
+        return True
+    if op in {"stage", "commit"}:
+        auth = Path("/root/.ssh/authorized_keys")
+        assert not auth.is_symlink()
+        marker = 'command="/usr/local/sbin/cube-links-node" '
+        lines = auth.read_text().splitlines()
+        current = [s for s in lines if s.startswith('restrict,from=') and marker in s]
+        prefixes = {s.split(marker)[0] + marker for s in current}
+        key = d["key"]
+        if len(prefixes) != 1 or not re.fullmatch(r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}",key):
+            raise ValueError
+        line = prefixes.pop() + key
+        if op == "commit":
+            if line not in current:
+                raise ValueError
+            lines = [s for s in lines if s not in current]
+        if line not in lines:
+            lines.append(line)
+        atomic(auth,"\n".join(lines)+"\n")
+        return True
+    if op != "ldap" or not re.fullmatch("[A-Za-z0-9_+=/-]{24,256}",d["key"]):
+        raise ValueError
+    path = Path("/etc/sssd/sssd.conf")
+    text, count = re.subn(r"(?m)^ldap_default_authtok = .+$","ldap_default_authtok = "+d["key"],path.read_text())
+    if count != 1:
+        raise ValueError
+    cfg = dict(s.split(" = ",1) for s in text.splitlines() if " = " in s)
+    with tempfile.NamedTemporaryFile("w") as f:
+        f.write(d["key"])
+        f.flush()
+        subprocess.run(["ldapsearch","-LLL","-x","-H",cfg["ldap_uri"],"-D",cfg["ldap_default_bind_dn"],"-y",f.name,"-b",cfg["ldap_search_base"],"-s","base","1.1"],
+                       capture_output=True,timeout=10,check=True,
+                       env=dict(os.environ, LDAPTLS_REQCERT="demand",LDAPTLS_CACERT=cfg["ldap_tls_cacert"]))
+    atomic(path,text)
+    subprocess.run(["systemctl","restart","sssd"],capture_output=True,timeout=30,check=True)
+    return True
+
+
 def install_trust(certs):
     """Called by the management host via the pinned, forced SSH command."""
     import ssl, tempfile
@@ -612,6 +704,9 @@ def install_trust(certs):
 if __name__ == "__main__":
     with (root / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.environ.get("SSH_ORIGINAL_COMMAND") == "cube-service-key":
+            print(json.dumps(service_key(json.loads(sys.stdin.buffer.read(4096)))))
+            sys.exit(0)
         if os.environ.get("SSH_ORIGINAL_COMMAND") == "cube-trust":
             print(json.dumps(install_trust(json.loads(sys.stdin.buffer.read(16384)))))
             sys.exit(0)

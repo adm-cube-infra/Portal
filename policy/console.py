@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler
 
 sys.path.insert(0, "/usr/local/lib/cube-policy")
 import engine as e
+import impact
 import personal, portal_oidc, mailbox_verify
 import lifecycle, operations as ops, rollout
 from contextlib import nullcontext
@@ -419,6 +420,8 @@ class Handler(BaseHTTPRequestHandler):
                 if route == "certificates":
                     if not root:
                         raise PermissionError
+                    if data.get("op") not in {"view","download","list","rotate"}:
+                        raise PermissionError
                     import certificates
                     return self.reply(200, certificates.request(data, u["username"]))
                 if route in {"nodes","modules"} and writing and storage.scalar(
@@ -432,6 +435,13 @@ class Handler(BaseHTTPRequestHandler):
                     if writing and (storage.pending() or binding_writing):
                         raise ValueError("等待身份关联完成")
                     return self.reply(200, modules.manage(data,current,u["username"],commit))
+                if route=="address-plan":
+                    if not root:
+                        raise PermissionError()
+                    return self.reply(200,dict(revision=current["revision"],
+                        nodes=[e.BY_ID[n].get("dns",n) for n in e.NODES],
+                        services=[a["origin"] for a in current.get("modules",[]) if a["phase"]!="removed"],
+                        current=dict(ip=e.NODES["m"],suffix=suffix,domain=domains[0])))
                 if route == "nodes":
                     import enroll
 
@@ -559,9 +569,7 @@ class Handler(BaseHTTPRequestHandler):
                     target = data["target"]
                     if target not in email_targets and (
                         not target.startswith("new:")
-                        or not __import__("re").fullmatch(
-                            "new:[a-z][a-z0-9_-]{2,30}", target
-                        )
+                        or not e.valid_username(target[4:])
                     ):
                         raise PermissionError()
                     address = mailbox_verify.address(data["email"])
@@ -698,6 +706,7 @@ class Handler(BaseHTTPRequestHandler):
                                 if e.root_grants(current, k)["iam_root"]["value"]
                             ],
                             bindingOwner=e.OWNER if root else None,
+                            ownerActive=email_targets.get(e.OWNER,{}).get("is_active") if root else None,
                             bindingApps=e.BINDINGS if root else {},
                             actorId=uid,
                             username=u["username"],
@@ -762,6 +771,10 @@ class Handler(BaseHTTPRequestHandler):
                             raise PermissionError
                         allowed[subject] = ["email"]
                         people[subject] = email_targets[subject]
+                    if root and e.OWNER and data.get("id")==e.OWNER and uid!=e.OWNER and data["action"] in ("enable","disable"):
+                        owner=email_targets[e.OWNER]
+                        allowed[e.OWNER]=["disable" if owner["is_active"] else "enable"]
+                        people[e.OWNER]=owner
                     result = lifecycle.change(
                         data, actor, {**people, **archived}, current, allowed, commit
                     )
@@ -786,6 +799,13 @@ class Handler(BaseHTTPRequestHandler):
                 new = e.apply(current, edit, people)
                 if not root:
                     e.check_delegation(current, edit, uid, people)
+                impact.protect(u, root, new)
+                preview_id = impact.ticket(version, edit)
+                if writing and data.get("previewId") != preview_id:
+                    return self.reply(409, dict(error="账号或策略已更新，请重新预览后提交。"))
+                if root and e.OWNER:
+                    people[e.OWNER]=email_targets[e.OWNER]
+                    before[e.OWNER]=e.display_rights(e.evaluate(current,people[e.OWNER]))
                 after = evaluate(new)
                 diff = {
                     u: [
@@ -795,6 +815,7 @@ class Handler(BaseHTTPRequestHandler):
                     ]
                     for u in people
                 }
+                affected = impact.workload(diff, people, before, after, e.COMPUTE) if not writing else {}
                 example = None
                 rid = data["edit"].get("id")
                 if data["edit"]["type"] == "roles":
@@ -829,7 +850,8 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     dict(
                         operation=operation if writing else None,
-                        effective=after,
+                        effective=after, previewId=preview_id, workload=affected,
+                        previous={k: {field: before[k][field] for field in fields} for k,fields in diff.items() if fields},
                         example=example,
                         id=rid,
                         changed={u: keys for u, keys in diff.items() if keys},

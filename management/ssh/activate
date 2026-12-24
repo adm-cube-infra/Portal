@@ -13,7 +13,7 @@ trap recover ERR
 install -m644 ssh/connections.py /usr/local/lib/cube-node/
 install -m755 ssh/ssh-check /usr/local/sbin/cube-ssh
 install -m644 agent/agent.py /usr/local/lib/cube-agent.py
-sed -i '/^ldap_user_search_base = /c ldap_user_search_base = ou=users,dc=cube,dc=test?subtree?(&(objectClass=user)(uidNumber=*)(gidNumber=*)(!(cn=ldap-reader)))' /etc/sssd/sssd.conf
+sed -i '/^ldap_user_search_base = /c ldap_user_search_base = ou=users,dc=cube,dc=test?subtree?(&(objectClass=user)(uidNumber=*)(gidNumber=*)(!(cn=CUBE_*)))' /etc/sssd/sssd.conf
 for type in account session session-noninteractive;do
  grep -vE 'pam_sss[.]so|pam_exec[.]so .*cube-ssh' "/etc/pam.d/common-$type" >"/etc/pam.d/cube-$type"
  chmod 644 "/etc/pam.d/cube-$type"
@@ -29,5 +29,5 @@ visudo -c >/dev/null
 getent passwd root |grep -q '^root:'
 recovery=user
 getent -s files passwd "$recovery" >/dev/null
-id akadmin
-id -nG akadmin |grep -qw sudo
+for i in {1..10};do getent group cube-compute >/dev/null && break; sleep 1;done
+getent group cube-compute >/dev/null

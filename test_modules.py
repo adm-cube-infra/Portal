@@ -93,6 +93,27 @@ class Instances(unittest.TestCase):
             b=self.change("register",kind="bmc",ip="192.0.2.2")
             self.assertNotEqual(c["secret"],modules.credentials(b)["secret"])
 
+    def test_instance_changes(self):
+        import os,tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,CREDENTIALS_DIRECTORY=d):
+            (Path(d)/"modules").write_text("1"*64)
+            for kind in modules.TYPES:
+                a=self.new(kind,kind)
+                args=dict(instance=a["instance"])
+                self.change("enable",**args)
+                with self.assertRaises(ValueError):
+                    self.change("rekey",**args)
+                self.change("maintain",**args)
+                url="https://new-"+kind+".example.edu"
+                b=self.change("relocate",origin=url,redirect=url+"/cb",ip="192.0.2.88",**args)
+                self.assertEqual(a["id"],b["id"])
+                self.assertEqual(b["origin"],url if kind!="bmc" else "https://192.0.2.88")
+                c=self.change("rekey",**args)
+                self.assertNotEqual(modules.secret(c,"oidc"),modules.secret(b,"oidc"))
+                self.assertEqual(c["instance"],a["instance"])
+                self.assertEqual(c["group"],a["group"])
+
     def test_usage_summary_credentials(self):
         import os
         from tempfile import TemporaryDirectory

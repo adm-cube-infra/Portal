@@ -107,6 +107,7 @@ def pin_host(ip, key=None):
 
 
 SSH_PORT = 22
+INTERNAL_SUFFIX = "-test.internal.example.org"
 
 
 def authorize(r):
@@ -316,21 +317,24 @@ def process(db, r):
             mysql(f"ALTER USER 'adm_collector_{node}'@'%' ACCOUNT LOCK")
         publish(db, collect)
         change("detached", "已关闭转发与采集凭据，保留历史")
-    elif phase == "rotate":
-        import secrets
-
-        value = secrets.token_hex(32)
-        mysql(f"ALTER USER 'adm_collector_{node}'@'%' IDENTIFIED BY '{value}'")
-        atomic(lab / node / "secrets/collector", value, 0o600)
-        db.execute("UPDATE enrolled SET collector=%s WHERE id=%s", (value, node))
-        change("prepared", "请在节点执行安装命令刷新采集凭据")
+    elif phase in ("rotate","relocate"):
+        import node_change
+        try:
+            handler=node_change.rotate if phase=="rotate" else node_change.relocate
+            msg=handler(sys.modules[__name__],db,r)
+        except Exception as exc:
+            if phase=="relocate":
+                change("maintenance","地址变更失败，检查目标主机指纹和地址 · "+type(exc).__name__)
+                return
+            raise
+        change("maintenance",msg)
 
 
 def main():
     with storage.connect(named=True) as db:
         r = db.execute(
             """SELECT *, updated < now() - interval '30 minutes' expired FROM enrolled
-            WHERE phase IN ('cancelling','claimed','verifying','publish','unpublish','enable','disable','maintain','detaching','rotate')
+            WHERE phase IN ('cancelling','claimed','verifying','publish','unpublish','enable','disable','maintain','detaching','rotate','relocate')
             OR (phase IN ('prepared','update','installing') AND updated < now() - interval '30 minutes')
             ORDER BY (phase='verifying'),updated,id FOR UPDATE SKIP LOCKED LIMIT 1"""
         ).fetchone()

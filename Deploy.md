@@ -2,6 +2,8 @@
 
 在已完成 [SSO 三节安装](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md) 的同一台 M 运行。只需要 SSO 和 Portal 两个仓库。Portal 内置管理机 SSH、sudo、策略回执与应用登记。计算节点和其他业务服务在验收之后按需接入。使用 Debian 13 amd64、root Bash 和默认目录 `/root/lab`。以下是首次部署流程。
 
+首装时确认 `portal.ldap_reader` 与 SSO、Portal、Compute 三端一致，默认为 `CUBE_LDAP_READER`。自定义名称用 `CUBE_` 开头，后接大写英文字母或数字，允许用单个下划线分段，总长不超过 31。其余三个内置服务账号名称不可复用。旧环境的账号、策略和节点绑定不会随配置文件自动迁移。
+
 ## 1. 准备管理平台
 
 先确认独立维护账号可登录，核对本地用户、UID/GID，特别是 akadmin 预留的 21030 和 Cube 管理组。已有目录、定制 LDAP 授权、非空 SSSD 配置、已有 NSS 数据库或同名账号需要先人工核对。保留原生认证的启动令牌。让 Portal 域名解析到 M，并核对 web.crt 覆盖该域名。配置文件中的 `portal.recovery_user` 要对应管理机本地应急账号，`portal.admin_email` 和 SMTP 使用可收发信的地址，密码文件提供绝对路径。保留默认端口、目录、OIDC 标识和 LDAP DN。
@@ -91,7 +93,7 @@ cut -d: -f1,3 /etc/passwd /etc/group >inventory/m
 python3 - <<'PY'
 from pathlib import Path
 import json
-names=set("admin administrator akadmin cubeadmin ldap-reader overleaf-local root user sudo system guest support anonymous".split())
+names=set("admin administrator akadmin cubeadmin CUBE_LDAP_READER overleaf-local root user sudo system guest support anonymous".split())
 numbers=set()
 for f in Path("inventory").glob("*"):
     for row in f.read_text().splitlines():
@@ -209,6 +211,7 @@ install -d -m755 /etc/cube-policy /usr/local/lib/cube-links
 install -m644 native-group /etc/cube-policy/native-group
 install -m600 reserved.json /etc/cube-policy/
 install -m644 cube-portal/bindings/bridge.py /usr/local/lib/cube-links/
+install -m700 cube-portal/bindings/node.py /usr/local/sbin/cube-links-node
 install -m644 cube-portal/bindings/cube-links{.socket,@.service,-cleanup.service,-cleanup.timer} cube-portal/policy/cube-directory* /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now cube-directory.socket cube-links.socket
@@ -336,7 +339,7 @@ curl -fsS "https://$PORTAL/" -o /dev/null
 journalctl -u cube-policy -u cube-enroll -u cube-roles --no-pager -n 30
 ```
 
-浏览器打开 `https://portal<后缀>.<内网域名>/admin/`，用 akadmin 登录。首次只应看到管理节点和 IAM。创建普通账号前，先在 M 检查用户名。第 2 节收集的本地用户名和组名均已保留，即使计算节点还没有接入，创建同名 Cube ID 也会提示“该账号已被系统保留”。用户名和邮箱分别填写，无需与现有 Linux 登录名一致。不要删除保留项或改动原账号。
+浏览器打开 `https://portal<后缀>.<内网域名>/admin/`，用 akadmin 登录。首次只应看到管理节点和 IAM。创建普通账号前，先在 M 检查用户名。人员用户名为 3 至 31 位，小写英文字母开头，字母仅限小写，可含数字、短横线和下划线。保留 CUBE_、cube-、authentik- 前缀，不区分大小写。第 2 节收集的本地用户名和组名均已保留，即使计算节点还没有接入，创建同名 Cube ID 也会提示“该账号已被系统保留”。用户名和邮箱分别填写，无需与现有 Linux 登录名一致。不要删除保留项或改动原账号。
 
 使用隔离收件箱验收时，在 M 的同一个 root 终端执行以下两步。正式环境请使用未被占用的用户名和成员实际可收信的邮箱。
 
@@ -580,3 +583,37 @@ web_trust:
 ```
 
 完成一次性接入后从门户操作轮换。查看“验证与分发回执”，核对预检、双根和提交阶段的摘要。每次分发会重启指定容器与实例接收服务。SSH 端口无须对公网开放。独立 MySQL、非标准授权接收端或自定义证书挂载需要另行适配。
+
+## 账号、密钥和地址维护
+
+新建成员用户名完整匹配 `[a-z][a-z0-9_-]{2,30}`，保留 cube_、cube-、authentik- 前缀。服务账号和普通账号分开。首装完成后建议再授予一名可信成员超级管理员，在另一个浏览器核对授权管理、身份源和独立登录。禁止通过直接授权、角色、继承和全局规则撤销自己的超级管理员身份。另一名超级管理员可以停用和重新启用初始账号，不能将其归档。停用会中止其会话。授权保存前核对最终生效预览的人员、应用、原值和新值。进程与连接数来自最近 20 秒的计算节点采样，未知不能按零处理。
+
+### 参考部署的凭据轮换
+
+保留本地应急通道，先完成在途操作。按以下范围分别执行，每次等上一笔完成。服务重启可能短时断连。
+
+| 入口 | 操作及核验 |
+|---|---|
+| 授权管理 → 证书管理 | 目录查询、组同步、统一退出、门户 OIDC、LDAP、节点受限 SSH 私钥。只有超级管理员可显式查看和下载。核对新指纹、记录及回执，另开浏览器登录。LDAP 和 SSH 要求所有在用计算节点在线，受限 SSH 使用登记的主机公钥。 |
+| 应用管理 → 维护 → 轮换接入密钥 | 已部署的 Web 实例更新本实例凭据并重建相应容器。检查接收端与关联服务，启用后验证 SSO 和退出。待启用的新应用和通用 OIDC 需手动取用新配置。BMC 需手工填入设备。 |
+| 计算节点接入 → 进入维护 → 轮换通信与采集凭据 | 更新推送密钥和节点令牌，有本地托管采集配置时一并轮换转发和数据库凭据。核对维护事件，重新启用后检查回执与台账时间。 |
+
+参考路径下的当前值以 /root/lab/guard、reader.secret、reader、portal.secret、/etc/cube-links 和各站点运行目录为准。不要用旧引导配置回灌。旧版升级需先协调目录中服务账号和令牌名称、LDAP 授权表达式、所有节点的 SSSD 绑定 DN 和查询过滤器。不要重跑目录初始化覆盖现网。同步更新 SSO 的 slo/server.py、Portal 的 policy、enforce、edge、bindings 以及证书单元。各 Web 接收端按自身部署文档重新运行 install-receiver，异机重装 install-web-trust。部署后执行 systemctl daemon-reload，重启 cube-policy、cube-delivery、cube-slo，并检查 cube-roles。重打计算节点接入包，更新在用节点上的受限命令和会话采样器。参考目录以外的密钥副本由运维单独更新。
+
+### 变更网络地址
+
+- **应用或 BMC**。在应用管理进入维护。先准备新入口及反代，点“变更地址”，核对同源回调和策略接收地址，再启用。实例 UUID 和历史授权保留。外网入口和内网入口需保持原有数量。BMC 填实际来源 IPv4。
+- **计算节点**。撤下外网发布，进入维护。在节点完成网络设置后填写新 IP 和主机名前缀，核对登记时的 ED25519 主机指纹。系统校验同一主机并更新 M 上的来源限制、受管 hosts 行和节点清单。自行维护的 DNS、hosts、接入网段和业务反代另行核对。重装或替换主机用新登记。
+- **管理节点**。参考内网部署可在“计算节点接入 → 管理节点迁移计划”下载 JSON。计划保留独立业务入口。备份并安排维护窗口，停止其他变更，预先在网卡保留新旧地址，准备域名、客户端解析和覆盖新入口的 web.crt 与 web.key。跨网段、异机防火墙、硬件 BMC 和 Cloudflare 规则另行处理。本操作会重建服务容器，重新签发内部 TLS 并更新门户的严格回调。不要在更换身份目录时使用。
+
+将本仓库 management/move.py 及同一份 controller-plan.json 安全复制到各主机 /root/lab。所有主机先预检，核对变更文件，再依次执行 M、独立业务主机和计算节点。同机业务已包含在 controller 中。业务站点使用本版接收程序和 Usage 镜像。先保留完整备份，逐台记录打印的 address- 备份目录。
+
+```bash
+cd /root/lab
+role=controller  # 独立业务机填 web，计算节点填 compute
+python3 -I move.py "$role" controller-plan.json
+# 人工复核后执行
+python3 -I move.py "$role" controller-plan.json --apply
+```
+
+完成后核对 Nginx、LDAPS、SSH、策略回执、每个业务的新浏览器登录、历史用量、采集和统一退出。更新各源配置 YAML 和后续部署使用的渲染目录。多机迁移不会自动跨机回滚。失败时保留原地址，核对本机恢复情况及备份，先修复已切换主机，全部核验后再移除原解析。

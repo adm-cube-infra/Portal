@@ -60,11 +60,11 @@ JOIN_PHASES = {
     "verifying",
     "ready",
     "enable",
-    "rotate",
+    "rotate", "relocate",
     "update",
     "publish",
 }
-JOIN_OPS = {"register", "ticket", "retry", "enable", "rotate", "update", "publish"}
+JOIN_OPS = {"register", "ticket", "retry", "enable", "rotate", "relocate", "update", "publish"}
 
 
 def occupying(items):
@@ -182,8 +182,6 @@ def admin(data, actor, config):
             ).fetchone()
             if not row or row["epoch"] != data["epoch"]:
                 raise ValueError("状态已更新，请刷新。")
-            if op=="rotate" and "usageGid" not in row["app"]:
-                raise ValueError("节点无托管采集凭据")
             allowed = {
                 "ticket": {
                     "new",
@@ -201,6 +199,7 @@ def admin(data, actor, config):
                 "detach": {"disabled"},
                 "archive": {"detached"},
                 "rotate": {"maintenance"},
+                "relocate": {"maintenance"} if not row["wan"] else set(),
                 "publish": {"active"} if not row["wan"] else set(),
                 "unpublish": {"active", "maintenance", "disabled"}
                 if row["wan"]
@@ -227,6 +226,21 @@ def admin(data, actor, config):
                 allowed["unpublish"].add(row["phase"])
             if row["phase"] not in allowed.get(op, set()):
                 raise PermissionError()
+        if op == "relocate":
+            ip = ipaddress.IPv4Address(data["ip"])
+            network = ipaddress.ip_network("192.0.2.0/24")
+            dns = data["dns"]
+            if (ip not in network or ip in (network.network_address,network.broadcast_address)
+                or str(ip)==engine.NODES["m"]
+                or not re.fullmatch("[a-z][a-z0-9-]{0,38}[a-z0-9]|[a-z]",dns)
+                or dns in {"portal","id","management"}
+                or any(a["id"]!=node and a.get("dns",a["id"])==dns for a in engine.APPS)
+                or db.execute("SELECT 1 FROM enrolled WHERE id<>%s AND (ip=%s OR app->>'dns'=%s)",(node,str(ip),dns)).fetchone()):
+                raise ValueError("内网 IP 或主机名无效或已使用")
+            if row["app"]["host"]==str(ip) and dns==row["app"]["dns"]:
+                raise ValueError("地址没有变化")
+            change(db,node,op,actor,json.dumps(dict(host=str(ip),dns=dns)))
+            return {}
         if op == "cancel":
             if row["phase"] != "ticket":
                 check_slot(db, node)

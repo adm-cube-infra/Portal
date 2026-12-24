@@ -67,3 +67,74 @@ def distribute(seq, targets, step, certs):
             receipt(seq, site, step, "未通过")
             raise
         receipt(seq, site, step, digest)
+
+
+def site_keys(d):
+    import engine, modules
+
+    cfg = engine.read()
+    site = d["id"]
+    app = next(x for x in cfg["modules"] if x["id"] == site and x.get("receiver"))
+    if app["phase"] not in ("maintenance", "disabled"):
+        raise PermissionError
+    req = dict(
+        site=site, instance=app["instance"], op=d["op"], nonce=secrets.token_hex(16)
+    )
+    expected = req["nonce"]
+    if d["op"] == "key-install":
+        event = cfg["module_event"]
+        if (
+            event["revision"] != cfg["revision"]
+            or event["op"] != "rekey"
+            or event["instance"] != app["instance"]
+        ):
+            raise PermissionError
+        req["keys"] = modules.credentials(app)
+        purposes = ["oidc", "bindings", "push", "slo"] + (
+            ["summary"] if app["kind"] == "usage" else []
+        )
+        expected += (
+            ":"
+            + hashlib.sha256(
+                "".join(modules.secret(app, k) for k in purposes).encode()
+            ).hexdigest()
+        )
+    mapping = targets([app])
+    if site in mapping:
+        host, port = mapping[site]
+        answer = subprocess.run(
+            [
+                "ssh",
+                "-F",
+                "/dev/null",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=6",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "UserKnownHostsFile=/etc/cube-links/web-hosts",
+                "-p",
+                str(port),
+                "-i",
+                "/etc/cube-links/web",
+                "root@" + host,
+                "cube-web-trust",
+            ],
+            input=json.dumps(req),
+            text=True,
+            check=True,
+            capture_output=True,
+            timeout=42,
+        )
+        result = json.loads(answer.stdout)
+    else:
+        import site_keys as receiver
+
+        result = receiver.apply(req)
+    if result != expected:
+        raise ValueError("invalid receipt")
+    return dict(ok=True)

@@ -130,9 +130,15 @@ def perform(data):
             if app["phase"] == "removed":
                 target.delete()
                 existing.delete()
-            elif target.name != app["title"]:
+            else:
                 target.name = app["title"]
-                target.save(update_fields=["name"])
+                target.meta_launch_url = next(iter(app["links"].values()))
+                target.save(update_fields=["name","meta_launch_url"])
+                existing.client_secret = data["secret"]
+                existing._redirect_uris = [
+                    dict(url=app[k], matching_mode="strict", redirect_uri_type="authorization")
+                    for k in ("callback","publicCallback") if k in app]
+                existing.save(update_fields=["client_secret","_redirect_uris"])
             return {"ok": True}
         if app["phase"] == "removed":
             return {"ok": True}
@@ -335,7 +341,8 @@ def perform(data):
             session.delete()
     elif op == "create":
         if (
-            not re.fullmatch("[a-z][a-z0-9_-]{2,30}", name)
+            not re.fullmatch(r"[a-z][a-z0-9_-]{2,30}", name)
+            or name.casefold().startswith(("cube_", "cube-", "authentik-"))
             or not 12 <= len(data["password"]) <= 128
         ):
             raise PermissionError()
@@ -367,13 +374,14 @@ def perform(data):
         PasswordDevice.set_password(u, data["password"])
     else:
         u = users.get(uuid=data["uuid"], username=name, type="internal")
+        bootstrap = (str(u.uuid)==data["pinned"] and actor.is_superuser and u.is_superuser
+                     and op in ("enable","disable"))
         if (
             u.pk == actor.pk
-            or u.is_superuser
+            or (not bootstrap and (u.is_superuser or u.roles.exists()
+                or u.groups.exclude(name__startswith="cube-").exists()))
             or u.path.startswith(ARCHIVE) != (op == "restore")
             or (op != "restore" and u.is_active != data["active"])
-            or u.roles.exists()
-            or u.groups.exclude(name__startswith="cube-").exists()
         ):
             raise PermissionError()
         if (
@@ -394,6 +402,10 @@ def perform(data):
             PasswordDevice.set_password(u, data["password"])
         elif op not in ("disable", "enable", "archive"):
             raise PermissionError()
+        if op=="disable":
+            from authentik.core.models import AuthenticatedSession
+            for session in AuthenticatedSession.objects.filter(user=u):
+                session.delete()
         u.is_active = op == "enable"
         if op == "archive":
             u.path = ARCHIVE + u.path
