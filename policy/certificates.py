@@ -171,7 +171,7 @@ def handle(actor, d):
         return dict(error="证书已变更，请刷新并重新确认")
     if op == "rotate":
         if i in ("ca","key-ldap","key-ssh") and storage.scalar(
-            "SELECT EXISTS(SELECT 1 FROM enrolled WHERE phase NOT IN ('active','removed'))"
+            "SELECT EXISTS(SELECT 1 FROM enrolled WHERE phase NOT IN ('active','maintenance','disabled','detached','archived','cancelled','removed'))"
         ):
             return dict(error="请先完成节点接入或维护")
         action, phase = "rotate", "queued"

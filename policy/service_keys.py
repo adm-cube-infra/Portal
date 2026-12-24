@@ -222,7 +222,7 @@ def rotate(seq, i, status, fp):
         old = read(i)
         checks.require(fingerprint(old) == fp)
         nodes = (
-            sorted(engine.NODES[n] for n in engine.COMPUTE)
+            sorted(engine.NODES[n] for n, app in engine.COMPUTE.items() if not app.get("retired"))
             if i in ("key-ldap", "key-ssh")
             else []
         )
