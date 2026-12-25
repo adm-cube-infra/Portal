@@ -430,7 +430,7 @@ python3 /root/lab/src/Portal/lab/read-code.py "$test_email"
 
 ### 配置认证回调
 
-完成内网登录后，在 authentik 核对 akadmin 的真实邮箱并通过门户的邮箱验证流程更新，避免把默认占位邮箱用于 Access。需要外网的 Web 应用应在登记时填公网地址。先登记至少一个带公网地址的 AI 或 Usage，确保 `Cube Cloudflare lab grants` 已由应用注册创建。仅使用 SSH 时，先在 authentik 后台创建同名 OAuth2 Scope Mapping，Scope 为 `profile`，Expression 填两行 `return {` 和 `}`。
+完成内网登录后，在 authentik 核对 akadmin 的真实邮箱并通过门户的邮箱验证流程更新，避免把默认占位邮箱用于 Access。需要外网的 Web 应用应在登记时填公网地址。先登记至少一个带公网地址的 AI、Usage 或 BMC，确保 `Cube Cloudflare lab grants` 已由应用注册创建。仅使用 SSH 时，先在 authentik 后台创建同名 OAuth2 Scope Mapping，Scope 为 `profile`，Expression 填两行 `return {` 和 `}`。
 
 站点管理员将 Cloudflare 团队短名、独立的 OIDC client_id 和 client_secret_file 绝对路径写入 `src/Portal/config.yaml` 的 cloudflare 部分。用下列命令更新门户回调和创建 Access 客户端，只在此部署创建的目录上执行。保持原有 portal.secret 和身份初始化文件，脚本只更新公网相关对象。
 
@@ -494,6 +494,14 @@ systemctl enable --now cube-external
 ```
 
 开启 Access 后，修改邮箱会等待旧邮箱的 Access 会话和席位核对。仅内网部署无需开启此任务。定时器每次执行结束 10 秒后检查下一笔任务。若门户显示等待，检查 `systemctl list-timers cube-access-cleanup.timer` 和 `journalctl -u cube-access-cleanup.service`。若身份源不符、席位共享或关联 WARP，保留现场并人工核对。升级已有站点时，同时更新 lifecycle.py、定时器及加密凭据。
+
+### BMC 独立外网授权
+
+在应用管理中选择「BMC 接入」，分别填写设备 IPv4 和可选的 HTTPS 外网入口。每台设备使用不同域名，分别保存 RADIUS 密钥并在设备配置完成后启用。未填公网入口的设备默认关闭外网。新登记且填写公网入口的 BMC 默认使用「独立授权」，仅授予「管理员」时可以在内网登录。需要从外网进入时，在同一设备的用户或角色授权中再允许「外网访问」。仅允许外网而缺少管理员权限时，两者都不生效。
+
+1. 从每台设备的「手动接入配置」复制自己的 Access 声明。在 Cloudflare 的 Cube ID OIDC 身份源中追加这些自定义声明，保留其他应用的声明。使用同一个身份源，每台设备单独创建自托管应用，限定相应域名和身份源，以该设备的 OIDC 声明等于 `allow` 作为允许条件。不要把多台设备的允许条件合并到同一策略。
+2. 先配置 Access，再发布 DNS。每个公网域名通过 Tunnel 到回环 Nginx，按域名反代到相应设备的 HTTPS 地址。配置回源证书校验、WebSocket 升级以及每个应用各自的 Access 受众校验。不要向设备转发 Access 的 JWT 或登录 Cookie。下方通用生成器不自动添加 BMC 路由。
+3. 使用同一个账号分别验证两台设备，互换外网授权后用新的浏览器会话复核。外网仅负责入口，设备登录仍由设备处理。撤权后已签发的 Access 会话、已建立的 WebSocket 和设备本地会话可能继续有效。紧急场景需另行撤销 Access 会话并在设备侧结束已有连接。实体设备还应单独验收 KVM 和虚拟介质。
 
 ### 公网反代与发布
 

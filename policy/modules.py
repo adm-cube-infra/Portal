@@ -123,7 +123,7 @@ def descriptor(data, nodes):
         row.update(
             publicOrigin=public,
             published=True,
-            externalMode="follow",
+            externalMode="separate" if kind == "bmc" else "follow",
             externalGroup="cube-external-" + key,
         )
     if admin:

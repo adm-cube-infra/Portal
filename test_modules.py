@@ -71,6 +71,55 @@ class Instances(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.change("register",kind="bmc",ip="192.0.2.1",title="another")
 
+    def test_bmc_external_per_device(self):
+        devices = []
+        for i in (1, 2):
+            app = self.change("register", kind="bmc", ip=f"192.0.2.{i}",
+                              publicOrigin=f"https://bmc{i}.example.org")
+            self.change("enable", instance=app["instance"])
+            devices.append(app)
+        for bits in range(16):
+            with self.subTest(bits=bits):
+                rules = {}
+                for i, app in enumerate(devices):
+                    rules[app["id"]] = bool(bits & (1 << (2 * i)))
+                    rules["external_" + app["id"]] = bool(bits & (2 << (2 * i)))
+                self.cfg["roles"]["devices"] = dict(name="Devices", rules=rules, roles=[])
+                self.cfg["users"]["test"] = dict(roles=["devices"], rules={})
+                for active in (True, False):
+                    groups = e.memberships(e.evaluate(self.cfg, dict(self.person, is_active=active)))
+                    for app in devices:
+                        admin = active and rules[app["id"]]
+                        self.assertEqual(app["group"] in groups, admin)
+                        self.assertEqual(app["externalGroup"] in groups,
+                                         admin and rules["external_" + app["id"]])
+        self.cfg["users"]["test"]["rules"]["external_" + devices[0]["id"]] = False
+        groups = e.memberships(e.evaluate(self.cfg, self.person))
+        self.assertIn(devices[0]["group"], groups)
+        self.assertNotIn(devices[0]["externalGroup"], groups)
+        self.assertIn(devices[1]["externalGroup"], groups)
+
+    def test_bmc_superusers_inherit_new_devices(self):
+        from unittest.mock import patch
+
+        self.cfg["roles"]["root"] = dict(name="Root", rules={"iam_root": True}, roles=[])
+        self.cfg["users"]["test"] = dict(roles=["root"], rules={})
+        owner = dict(self.person, uuid="bootstrap", owner=True)
+        with patch.object(e, "OWNER", owner["uuid"]):
+            expected = set()
+            for i in (1, 2):
+                app = self.change("register", kind="bmc", ip=f"192.0.2.{i}",
+                                  publicOrigin=f"https://bmc{i}.example.org")
+                self.change("enable", instance=app["instance"])
+                expected.update((app["group"], app["externalGroup"]))
+                for user in (owner, self.person):
+                    self.assertTrue(expected <= e.memberships(e.evaluate(self.cfg, user)))
+                    disabled = dict(user, is_active=False)
+                    self.assertTrue(expected.isdisjoint(e.memberships(e.evaluate(self.cfg, disabled))))
+            self.cfg["users"]["test"]["roles"] = []
+            self.assertTrue(expected.isdisjoint(e.memberships(e.evaluate(self.cfg, self.person))))
+            self.assertTrue(expected <= e.memberships(e.evaluate(self.cfg, owner)))
+
     def test_radius_secrets(self):
         import os
         from tempfile import TemporaryDirectory
@@ -80,6 +129,7 @@ class Instances(unittest.TestCase):
         ):
             (Path(d)/"modules").write_bytes(os.urandom(32).hex().encode())
             a = self.change("register",kind="bmc",ip="192.0.2.2",publicOrigin="https://bmc.example.org")
+            self.assertEqual(a["externalMode"],"separate")
             with self.assertRaises(ValueError):
                 modules.credentials(a)
             (Path(d)/"site").write_text('{"server":"198.51.100.1","port":1812}')
@@ -91,6 +141,7 @@ class Instances(unittest.TestCase):
             self.assertEqual(modules.credentials(changed),c)
             self.change("remove",instance=a["instance"])
             b=self.change("register",kind="bmc",ip="192.0.2.2")
+            self.assertEqual(b["externalMode"],"off")
             self.assertNotEqual(c["secret"],modules.credentials(b)["secret"])
 
     def test_instance_changes(self):
