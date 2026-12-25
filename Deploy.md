@@ -562,7 +562,7 @@ def public(s):
     s=re.sub(r"(?m)^ (?:set \$cube_lan_address [^;]+|include /etc/nginx/cube-web[.]inc);\n", "", s)
     s=(s.replace(' default_server;', ';')
         .replace('/root/lab/web.', '/root/lab/public.')
-        .replace('listen '+ip+':443 ssl;', 'listen 127.0.0.1:8443 ssl;'))
+        .replace('listen '+ip+':443 ssl;', 'listen 127.0.0.1:8443 ssl;\n port_in_redirect off;'))
     if (re.findall(r"(?m)^\s*listen\s+([^;]+);", s) != ["127.0.0.1:8443 ssl"]
             or "cube-web.inc" in s or "$cube_lan_address" in s):
         raise ValueError("请核对公网虚拟主机监听地址和模板")
@@ -594,6 +594,8 @@ for folder in lab.glob('*/access.json'):
 PY
 nginx -t && systemctl reload nginx
 ```
+
+公网入口使用标准 HTTPS 443。生成器会在每个公网 `server` 中设置 `port_in_redirect off;`，防止 Nginx 将回源端口 8443 写入本地跳转。已部署站点可在原公网配置的对应 `server` 中补上这行，执行 `nginx -t && systemctl reload nginx`。保留 Tunnel 的回源端口和原有 Access 规则。检查 `/if/admin/` 与 `/cube-admin-start` 的 302 响应，确认 `Location` 仍使用公网域名且没有 `:8443`。非标准公网端口需按实际入口单独设置。
 
 在 Zero Trust 创建专用管理 Tunnel，在 M 按该 Tunnel 的安装指令运行 cloudflared。每个 Web 公网主机名指向 `https://127.0.0.1:8443`，分别设置 Origin Server Name 和 HTTP Host Header 为对应公网域名，保留 TLS 验证。管理节点 SSH 指向 `ssh://127.0.0.1:2222`。计算节点只从门户“开通外网 SSH”逐台发布。
 
