@@ -155,9 +155,7 @@ def apply(seq, i, raw, previous, nodes):
     else:
         run(
             "docker",
-            "exec",
-            "-i",
-            "auth-server-1",
+            "compose", "-p", "auth", "exec", "-T", "server",
             "python",
             "-c",
             DIRECTORY,

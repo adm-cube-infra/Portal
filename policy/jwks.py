@@ -86,7 +86,7 @@ def discover(pair):
     from pki import NAMES
 
     p = subprocess.run(
-        ["docker", "exec", "-i", "auth-server-1", "python", "-c", STAGE],
+        ["docker", "compose", "-p", "auth", "exec", "-T", "server", "python", "-c", STAGE],
         input=json.dumps([NAMES["oidc"], *pair]),
         text=True,
         capture_output=True,

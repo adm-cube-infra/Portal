@@ -87,7 +87,7 @@ umask 077
 cd /root/lab
 source ./site
 test -s guard/owner && test -s guard/config && test -s reader.secret
-docker inspect auth-server-1 >/dev/null
+docker inspect "$(docker compose -p auth ps -q server)" >/dev/null
 install -m600 cube-portal/credentials/smtp guard/smtp
 mkdir -p inventory
 cut -d: -f1,3 /etc/passwd /etc/group >inventory/m

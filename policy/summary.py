@@ -11,8 +11,7 @@ def command(*args, script=None):
 events = {}
 records = command(
     "docker",
-    "exec",
-    "auth-postgresql-1",
+    "compose", "-p", "auth", "exec", "-T", "postgresql",
     "psql",
     "-U",
     "authentik",

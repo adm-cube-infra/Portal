@@ -53,9 +53,7 @@ def ak(ids, keys=False):
     rows = subprocess.run(
         [
             "docker",
-            "exec",
-            "-i",
-            "auth-postgresql-1",
+            "compose", "-p", "auth", "exec", "-T", "postgresql",
             "sh",
             "-c",
             'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At',

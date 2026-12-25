@@ -80,7 +80,7 @@ if radius or data.get("action") == "radius-ready":
     data["outpost"] = json.loads(Path("/etc/cube-policy/bmc.json").read_text())["outpost"]
     script = Path("/usr/local/lib/cube-bmc/directory.py").read_text() + "\n" + script
 p = subprocess.run(
-    ["/usr/bin/docker", "exec", "-i", "auth-server-1", "python", "-c", script],
+    ["/usr/bin/docker", "compose", "-p", "auth", "exec", "-T", "server", "python", "-c", script],
     input=json.dumps(data),
     capture_output=True,
     text=True,

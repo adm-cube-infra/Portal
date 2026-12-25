@@ -101,6 +101,8 @@ def trust(nodes, certs):
 
 
 def refresh_web():
+    ldap = run("docker", "compose", "-p", "ldap", "ps", "-q", "ldap").strip()
+    ldap_name = run("docker", "inspect", "--format", "{{.Name}}", ldap).strip().lstrip("/")
     names = run("docker", "ps", "--format", "{{.Names}}").splitlines()
     for name in names:
         mounts = run(
@@ -110,7 +112,7 @@ def refresh_web():
             "{{range .Mounts}}{{println .Destination}}{{end}}",
             name,
         )
-        if "/cube.crt" in mounts.splitlines() and name != "ldap-ldap-1":
+        if "/cube.crt" in mounts.splitlines() and name != ldap_name:
             run("docker", "restart", name)
 
 
@@ -202,7 +204,7 @@ def apply(seq, values, previous, nodes, remote, restoring=False):
         authentik(["tls"], {"tls": values["tls"]})
         run("nginx", "-t")
         run("systemctl", "reload", "nginx")
-        run("docker", "restart", "ldap-ldap-1")
+        run("docker", "restart", run("docker", "compose", "-p", "ldap", "ps", "-q", "ldap").strip())
         if "ca" in values:
             trust(nodes, [values["ca"][0]])
             web_trust.distribute(
