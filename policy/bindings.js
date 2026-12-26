@@ -94,7 +94,7 @@
             )) {
             const line = document.createElement("div");
             line.className = "link-line";
-            line.innerHTML = `<div>${esc(row.label)}<small>${names[row.state]}${records ? " · " + date(row.first) + " 至 " + date(row.last) : ""}</small></div>`;
+            line.innerHTML = `<div>${esc(row.label)}<small>${names[row.state]}${row.localAdmin ? " · 本地管理员" : ""}${records ? " · " + date(row.first) + " 至 " + date(row.last) : ""}</small></div>`;
             const ops =
               row.state === "bound"
                 ? ["freeze", "restore"]
@@ -141,9 +141,9 @@
                 const note = records
                   ? ""
                   : op === "bind"
-                    ? "原独立密码将失效，应用权限仍需单独授予。"
+                    ? (row.localAdmin ? "原独立密码将失效。" : "原独立密码将失效，应用权限仍需单独授予。")
                     : op === "freeze"
-                      ? "冻结原账号，保留数据和 Cube ID 应用权限。"
+                      ? "冻结原账号，保留数据。"
                       : "重设独立密码，新密码仅显示一次。";
                 box.innerHTML =
                   head +
@@ -209,6 +209,10 @@
                       ticket: preview.ticket,
                       confirm: input.value,
                     });
+                    if (result.revision) {
+                      submitted(result);
+                      monitor();
+                    }
                     box.innerHTML = `<p>${verbs[op]}成功 · ${esc(result.login || row.label)}</p>${result.notice ? "<p>" + esc(result.notice) + "</p>" : ""}${result.password ? "<p>新密码 <code>" + esc(result.password) + "</code></p>" : ""}<button>返回列表</button>`;
                   } catch (e) {
                     box.innerHTML =

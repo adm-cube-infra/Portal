@@ -91,16 +91,28 @@ def clear_pending():
         db.execute("DELETE FROM link_pending")
 
 
+def settle(event, ok):
+    if not ok or not event.get("transfer"):
+        clear_pending()
+        return
+    # Durable handoff. Only cube-policy can publish the corresponding revision.
+    with storage.connect() as db:
+        db.execute("DELETE FROM link_pending WHERE app=%s", (json.dumps(event),))
+        db.execute("INSERT INTO link_pending(app) VALUES(%s)", (json.dumps(dict(event, ready=True)),))
+
+
 def recover_remote():
     if storage.pending():
         app = storage.pending()
         catalog.read()
         if app.startswith("{"):
             event = json.loads(app)
+            if event.get("ready"):
+                return
             result = adapter(dict(app=event["app"], op="status", transaction=event["transaction"]))
             if result.get("settled"):
                 audit(event, event["label"], "done" if result.get("ok") else "rejected")
-                clear_pending()
+                settle(event, result.get("ok"))
             return
         if app not in catalog.COMPUTE:
             raise ValueError()
@@ -122,7 +134,8 @@ def main():
                     )
                 ]
             )
-    catalog.read()
+    cfg = catalog.read()
+    person = d.pop("person", None)
     listing = adapter(dict(d, op="list"))
     if "error" in listing:
         return listing
@@ -172,11 +185,26 @@ def main():
     if len(key) != 32:
         raise RuntimeError()
     plan = check["plan"]
+    try:
+        transfer = catalog.leaf_transfer(cfg, person, d["app"], row, d["op"])
+    except ValueError as err:
+        return dict(error=str(err))
+    extra = []
+    if transfer:
+        scope["transfer"] = transfer
+        if transfer["grant"]:
+            extra.append("为该 Cube ID 授予本实例管理员权限，解除关联时撤回迁入的管理员授权")
+            if transfer["access"]:
+                extra.append("同时授予本实例使用权限，解除关联后保留使用权限")
+        else:
+            extra.append("撤回本次迁入的管理员授权，保留独立分配的权限和角色")
+    elif row.get("localAdmin"):
+        extra.append("该 Cube ID 已有本实例管理员权限，保留原授权")
     token = hmac.digest(
         key, json.dumps([scope, plan], sort_keys=True).encode(), "sha256"
     ).hex()
     if d["preview"]:
-        return dict(ticket=token, plan=plan)
+        return dict(ticket=token, plan=plan + extra)
     if not hmac.compare_digest(d.get("ticket", "").encode(), token.encode()):
         return dict(error="请先预览并核对当前操作")
     if storage.pending():
@@ -195,6 +223,8 @@ def main():
         node = d["app"] in catalog.COMPUTE
         event = {k: d[k] for k in ("transaction", "app", "actor", "uid", "name", "op", "id")}
         event["label"] = row["label"]
+        if transfer:
+            event["transfer"] = transfer
         pending = d["app"] if node else json.dumps(event)
         with storage.connect() as db:
             db.execute("INSERT INTO link_pending(app) VALUES(%s)", (pending,))
@@ -203,7 +233,7 @@ def main():
             raise RuntimeError("awaiting receipt")
         audit(d, row["label"], "done" if result.get("ok") else "rejected")
         if not result.get("recovering"):
-            clear_pending()
+            settle(event, result.get("ok"))
         if not result.get("ok"):
             return dict(error=result.get("error", "关联未完成，请刷新重试"))
     except Exception:
@@ -211,6 +241,7 @@ def main():
         raise
     return dict(
         ok=True,
+        transfer=bool(transfer),
         password=d["password"],
         login=result.get("login", ""),
         notice=result.get("notice", ""),

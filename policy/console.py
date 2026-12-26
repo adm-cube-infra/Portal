@@ -142,11 +142,26 @@ def reconcile_native(cfg, people=None):
         print("native membership reconciled", cfg["revision"], flush=True)
 
 
+def finish_transfer():
+    """Called under the writer lock. Receipt consumption and publication commit together."""
+    raw = storage.pending()
+    if not raw or not raw.startswith("{"):
+        return
+    event = json.loads(raw)
+    if not event.get("ready") or not event.get("transfer"):
+        return
+    new = e.transfer_policy(e.read(), event["uid"], event["app"], event["id"], event["transfer"])
+    commit(new, event["actor"], binding=raw)
+    return new["revision"]
+
+
 def recover():
     while True:
         try:
             with lock:
                 lifecycle.recover(commit)
+                if not binding_writing and not ops.records(True):
+                    finish_transfer()
         except Exception as err:
             print("account recovery failed", type(err).__name__, flush=True)
         time.sleep(5)
@@ -179,7 +194,7 @@ def retry_native():
         wake.clear()
 
 
-def commit(cfg, actor, ident=None):
+def commit(cfg, actor, ident=None, *, binding=None):
     cfg = cfg.copy()
     cfg.pop("approved", None)
     create_policy = not ident
@@ -188,7 +203,7 @@ def commit(cfg, actor, ident=None):
     else:
         cfg["scope"] = ["user:" + cfg["account_event"]["uuid"]]
     cfg.update(operation=ident, actor=actor, time=int(time.time()))
-    ops.publish(cfg, create_policy=create_policy)
+    ops.publish(cfg, create_policy=create_policy, binding=binding)
     wake.set()
     return ident
 
@@ -420,6 +435,8 @@ class Handler(BaseHTTPRequestHandler):
             if route in {"nodes","modules","certificates"} and data.get("op") != "list":
                 writing = True
             with lock if writing else nullcontext():
+                if route == "save" and (binding_writing or storage.pending()):
+                    return self.reply(409, dict(error="请等待身份关联完成"))
                 if writing and ops.records(True):
                     return self.reply(
                         409, dict(error="上一笔目录事务恢复中，请稍后重新载入。")
@@ -659,6 +676,8 @@ class Handler(BaseHTTPRequestHandler):
                         isinstance(v, str) and len(v) <= 256 for v in payload.values()
                     ):
                         raise ValueError("身份参数有误")
+                    payload["person"] = {k: person.get(k) for k in (
+                        "uuid", "owner", "is_active", "archived", "email", "provisioned", "posix")}
                     payload["preview"] = data.get("preview") is True
                     if owns_binding:
                         with lock:
@@ -678,6 +697,14 @@ class Handler(BaseHTTPRequestHandler):
                             result = json.loads(stream.readline(4 * 1024 * 1024))
                     if "error" in result:
                         raise ValueError(result["error"])
+                    if owns_binding and result.pop("transfer", False):
+                        try:
+                            with lock:
+                                result["revision"] = finish_transfer()
+                            result["notice"] = f"已提交权限版本 {result['revision']}，请等待同步完成。"
+                        except Exception as err:
+                            print("pending binding policy", type(err).__name__, flush=True)
+                            result["notice"] = "关联已写入，权限正在自动重试，请稍后复核。"
                     return self.reply(200, result)
 
                 def evaluate(c):

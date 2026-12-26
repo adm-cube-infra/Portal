@@ -18,6 +18,6 @@ CREATE VIEW ready_policy AS SELECT (payload::jsonb->>'revision')::bigint revisio
 GRANT SELECT ON active_policy,ready_policy TO "cube-check","cube-roles","root","cube-policy";
 GRANT SELECT,INSERT,UPDATE,DELETE ON operations,applied,profiles,origins,keys,audit,commands,reports,logins,status TO "cube-policy";
 GRANT SELECT,INSERT ON revisions TO "cube-policy";
-GRANT SELECT ON link_pending TO "cube-policy";
+GRANT SELECT,DELETE ON link_pending TO "cube-policy";
 GRANT SELECT,INSERT ON link_events TO "root";
 GRANT SELECT,INSERT,DELETE ON link_pending TO "root";

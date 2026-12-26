@@ -777,3 +777,9 @@ python3 cube-sso/bootstrap/web_listeners.py "$M" --id "$ID" --portal "$PORTAL" -
 2. 只在内网 Portal 域名的 HTTPS server 中加入上文 `/cube-toolkit/`，将 M 和 LAN 替换成实际地址，额外 Web 主机逐一放行真实来源 IP，保留最后的 deny all。同步维护 internal.template、guard/internal.conf 和 /etc/nginx/conf.d/internal.conf，执行 `nginx -t && systemctl reload nginx`。计算节点仍走 /join/，先安装 Compute 接入包，确保 cube-policy 可读 `/usr/local/share/cube-join/install.py`。
 3. 超级管理员登记实例，再下载 config.yaml。配置含 20 分钟有效的一次性令牌和管理公钥证书，按凭据保管。复制到该实例专属 Toolkit 目录，核对 UUID 和 TLS 路径，再执行 `bin/up`。多台 Web 和 Compute 共用一个接入名额。若安装失败，在原目录排障后重试。令牌一经领取立即作废，响应丢失且未保存回执时须先在门户取消，重新下载。Web 管理通道只在核对目标机 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 输出并确认启用后生效，按实例固定主机公钥。手动接入仍可查看 JSON 并按上文手册配置 SSH 信任。
 4. 正常卸载先停用并等策略生效，在本机运行 `bin/remove`。回执解除关联，保留数据，恢复时使用原目录与同一 UUID 的新配置。强制解除与取消只能撤销 IAM 侧关联，不能替代目标机清理。永久注销或归档后 UUID 不可复用。Usage 首次接入为所选已启用或维护中的节点创建采集配置。新增节点、调整范围或变更节点地址后，先在每个受影响的 Usage 目录执行 `bin/up`，查看门户采集配置是否已同步，再在相关计算节点执行 `bin/collect`。移除来源时同样需要两步同步以关闭旧连接。卸载 Usage 后在计算节点重新执行 `bin/collect`。配置回执只说明接入配置已写入，须在台账核对最新采样时间。
+
+### Overleaf 存量账号
+
+管理端和 Overleaf 实例须使用同版 Portal 的策略服务、身份关联桥和 `edge/binding-site` 镜像。Toolkit RC3 在管理端升级时应用 `0002_leaf_transfer.sql`。手工升级请在门户数据库以表所有者执行 `GRANT DELETE ON public.link_pending TO "cube-policy";`，使站点回执与策略发布在同一数据库事务内完成交接。仅在两端更新后开放关联操作。
+
+超级管理员在「身份关联」选择具体实例。关联本地管理员会清除站点本地管理员标记，并在需要时为目标用户授予该实例访问、管理权限。普通账号仍需另行授权。等待策略生效，再用统一登录核对原项目、协作者和角色来源。解绑恢复为本地普通用户，撤回该关联自动迁入的管理权限。保留其他独立授权。详见[迁移与核验步骤](https://github.com/adm-cube-infra/Docs/blob/main/superadmin-guide/identity-mapping.md)。

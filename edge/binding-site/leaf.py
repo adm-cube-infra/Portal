@@ -68,9 +68,10 @@ class Adapter:
             if links and (len(links) != 1 or links[0].get("providerId") != "oidc"
                           or links[0].get("externalUserId") != d["uid"]):
                 continue
-            if u.get("isAdmin") or u.get("suspended") or not u.get("email"):
+            if u.get("suspended") or not u.get("email"):
                 continue
-            rows.append(dict(id=str(u["_id"]), label=u["email"], version=str(u.get("loginEpoch") or 0),
+            rows.append(dict(localAdmin=bool(not links and not u.get("CUBE_FROZEN") and u.get("isAdmin")),
+                             id=str(u["_id"]), label=u["email"], version=str(u.get("loginEpoch") or 0),
                              state="bound" if links else "frozen" if u.get("CUBE_FROZEN") else "free"))
         if d["op"] == "list":
             return dict(rows=rows)
@@ -91,12 +92,17 @@ class Adapter:
         plan = ["保留用户 ID、邮箱、项目和协作关系",
                 f"清理 {len(keys)} 个会话，撤销 OAuth 和 Git 令牌，共 {count} 条记录",
                 "清除原密码和重置链接，关联期间由 IAM 授权"]
+        if row["localAdmin"] and d["op"] == "bind":
+            plan.append("移除本地管理员身份，改由 Cube ID 管理此实例的管理员权限")
+        elif d["op"] == "restore":
+            plan.append("恢复为本地普通用户，不恢复管理员身份")
         if d["preview"]:
             return dict(plan=plan)
         if plan != d["plan"]:
             return dict(error="令牌或会话已变化，请重新预览")
         db.users.update_one({"_id": user}, {"$inc": {"loginEpoch": 1}, "$set": dict(
-            thirdPartyIdentifiers=links, hashedPassword=d["hash"] if d["op"] == "restore" else "",
+            thirdPartyIdentifiers=links, isAdmin=False, adminRoles=[],
+            hashedPassword=d["hash"] if d["op"] == "restore" else "",
             CUBE_FROZEN=d["op"] == "freeze", CUBE_ADMIN=False, CUBE_SUSPENDED=False,
             CUBE_CLEANUP_PENDING=False)}, session=session)
         epoch = datetime.fromtimestamp(0, timezone.utc)

@@ -175,6 +175,7 @@ def publish(ident, op, username, actor, uid, config, commit):
         config["users"][uid] = {"rules": {**rules, "iam": True}, "roles": []}
     if op == "archive":
         config["users"].pop(uid, None)
+        config.get("leaf_imports", {}).pop(uid, None)
     if op in ("archive", "restore"):
         with key_lock, storage.connect() as db:
             db.execute("DELETE FROM keys WHERE subject=%s", (uid,))

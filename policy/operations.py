@@ -22,7 +22,7 @@ def mark(ident, phase):
         )
 
 
-def publish(cfg, *, create_policy=False):
+def publish(cfg, *, create_policy=False, binding=None):
     with storage.connect() as db:
         db.execute("SELECT pg_advisory_xact_lock(71932,5)")
         if (
@@ -30,6 +30,9 @@ def publish(cfg, *, create_policy=False):
             != cfg["revision"] - 1
         ):
             raise RuntimeError("stale policy")
+        if binding is not None:
+            if db.execute("DELETE FROM link_pending WHERE app=%s", (binding,)).rowcount != 1:
+                raise RuntimeError("stale binding receipt")
         if create_policy:
             event = cfg.get("module_event", {})
             if event.get("revision") == cfg["revision"] and event.get("op") in ("enable","cancel","detach","remove"):

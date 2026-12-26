@@ -646,6 +646,57 @@ def identity(u):
     )
 
 
+def leaf_transfer(cfg, user, app, row, op):
+    site = WEB.get(app, {})
+    if site.get("kind") != "overleaf":
+        return None
+    uid, instance = user["uuid"], site["instance"]
+    key = app + "_admin"
+    rules = cfg["users"].get(uid, {}).get("rules", {})
+    if op == "bind" and row.get("localAdmin") is True:
+        before = evaluate(cfg, user)
+        if before[key]["value"]:
+            return None
+        if any(cfg["force"].get(k) is False for k in (app, key)):
+            raise ValueError("全局策略禁止迁移管理员，请先核对该实例授权")
+        transfer = dict(instance=instance, grant=True, access=not before[app]["value"],
+                        previous=rules.get(key))
+        trial = transfer_policy(cfg, uid, app, row["id"], transfer)
+        if not evaluate(trial, user)[key]["value"]:
+            raise ValueError("目标 Cube ID 不能使用此实例，请先检查账号状态和邮箱")
+        return transfer
+    if op in ("restore", "freeze") and row["state"] == "bound":
+        source = cfg.get("leaf_imports", {}).get(uid, {}).get(instance)
+        if source and source["id"] == row["id"]:
+            return dict(instance=instance, grant=False, previous=source["previous"])
+
+
+def transfer_policy(cfg, uid, app, account, transfer):
+    instance = transfer["instance"]
+    if WEB[app]["instance"] != instance or WEB[app]["kind"] != "overleaf":
+        raise ValueError("关联实例已变化")
+    new = copy.deepcopy(cfg)
+    rules = new["users"].setdefault(uid, dict(roles=[], rules={}))["rules"]
+    imports = new.setdefault("leaf_imports", {}).setdefault(uid, {})
+    key = app + "_admin"
+    if transfer["grant"]:
+        if transfer["access"]:
+            rules[app] = True
+        rules[key] = True
+        imports[instance] = dict(id=account, previous=transfer["previous"])
+    else:
+        imports.pop(instance, None)
+        if rules.get(key) is True:
+            if transfer["previous"] is None:
+                del rules[key]
+            else:
+                rules[key] = transfer["previous"]
+    new["revision"] += 1
+    new.pop("account_event", None)
+    new["scope"] = ["user:" + uid]
+    return new
+
+
 def apply(old, edit, people):
     cfg = copy.deepcopy(old)
 
@@ -687,6 +738,9 @@ def apply(old, edit, people):
             raise ValueError("角色已变更")
         obj = {"rules": rules(edit["rules"]), "roles": sorted(set(roles))}
         if kind == "users":
+            for name, site in WEB.items():
+                if site.get("kind") == "overleaf" and obj["rules"].get(name + "_admin") is not True:
+                    cfg.get("leaf_imports", {}).get(rid, {}).pop(site.get("instance"), None)
             if rid not in people:
                 raise ValueError("用户不存在")
         else:
