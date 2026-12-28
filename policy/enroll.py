@@ -434,10 +434,12 @@ def machine(data, ip):
                     db.execute("UPDATE enrolled SET public_keys=%s WHERE id=%s", (Jsonb(row["public_keys"]),node))
             return dict(id=node,instance=instance,collectors=toolkit.collectors(db,row))
         if op == "identity":
-            if (data.get("id") != node or data.get("host") != row["public_keys"]["host"]
+            if (data.get("id") != node or data.get("instance") != instance
+                    or data.get("host") != row["public_keys"]["host"]
                     or row["phase"] not in ("ready","active","disabled","maintenance","update")):
                 raise PermissionError()
-            return dict(id=node, instance=instance)
+            server_key = " ".join(Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().split()[:2])
+            return dict(id=node, instance=instance, management_host_key=server_key)
         if op == "fetch" and row["phase"] in (
             "prepared",
             "installing",

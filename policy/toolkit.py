@@ -368,6 +368,11 @@ def machine(data, ip, current, commit):
             return dict(ok=True)
         if row["phase"] not in (*PENDING, "linked") or not matches(row["receipt"], data.get("receipt")):
             raise PermissionError
+        if op == "identity":
+            # Cold restore reuses the original registration, never claims another ticket.
+            if row["phase"] not in ("linked", "healthy") or row["host_key"] != data.get("host_key"):
+                raise PermissionError
+            return dict(ok=True, instance=uid)
         if op in ("sources", "sources-applied"):
             return sync_sources(db, row, app, data)
         if op in ("check-remove", "removed"):

@@ -17,7 +17,8 @@ done
 sshd -t
 visudo -c
 systemctl start cube-roles
-test -f m-ssh-before.tar || tar cf m-ssh-before.tar -C / etc/{sssd,pam.d,ssh,nsswitch.conf,sudoers.d}
+# Host identity is kept outside the Toolkit. Capture only the daemon configuration.
+test -f m-ssh-before.tar || tar cf m-ssh-before.tar -C / etc/{sssd,pam.d,ssh/sshd_config,ssh/sshd_config.d,nsswitch.conf,sudoers.d}
 install -d -m755 /usr/local/lib/cube-node
 install -m644 cube-portal/management/ssh/{connections,replica}.py cube-portal/policy/nodeproof.py /usr/local/lib/cube-node/
 install -m755 cube-portal/management/ssh/ssh-check /usr/local/sbin/cube-ssh

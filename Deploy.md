@@ -1,5 +1,8 @@
 # Cube Portal 管理平台部署
 
+通过 Toolkit 安装的站点请按[重装恢复清单](https://github.com/adm-cube-infra/Toolkit/blob/main/Recovery.md)手动备份每个实例。管理端与其他主机一起更换 SSH 密钥时，先从受信控制台核对新公钥，再在已恢复的管理端执行 `bin/rekey-hosts`。恢复连接仍需原 UUID、来源 IP 和实例凭据。
+
+
 在已完成 [SSO 三节安装](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md) 的同一台 M 运行。只需要 SSO 和 Portal 两个仓库。Portal 内置管理机 SSH、sudo、策略回执与应用登记。计算节点和其他业务服务在验收之后按需接入。使用 Debian 13（amd64 或 arm64）、root Bash 和默认目录 `/root/lab`。以下是首次部署流程。
 
 首装时确认 `portal.ldap_reader` 与 SSO、Portal、Compute 三端一致，默认为 `CUBE_LDAP_READER`。自定义名称用 `CUBE_` 开头，后接大写英文字母或数字，允许用单个下划线分段，总长不超过 31。其余三个内置服务账号名称不可复用。旧环境的账号、策略和节点绑定不会随配置文件自动迁移。

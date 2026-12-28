@@ -128,6 +128,20 @@ class Admissions(unittest.TestCase):
         config = self.manage("toolkit", uid)["config"]
         return self.post(uid, "claim", token=config["token"], **data)
 
+    def test_restore_identity_requires_matching_registration(self):
+        uid = self.register("ai")
+        receipt = self.claim(uid)["receipt"]
+        args = dict(receipt=receipt, host_key=KEY)
+        self.assertRaises(PermissionError, self.post, uid, "identity", **args)
+        self.post(uid, "healthy", receipt=receipt, **HEALTH)
+        self.assertEqual(self.post(uid, "identity", **args), dict(ok=True, instance=uid))
+        self.manage("enable", uid)
+        self.assertTrue(self.post(uid, "identity", **args)["ok"])
+        for invalid in (dict(receipt="wrong"), dict(host_key="wrong")):
+            self.assertRaises(PermissionError, self.post, uid, "identity", **(args | invalid))
+        self.assertRaises(PermissionError, toolkit.machine, dict(instance=uid, op="identity", **args),
+                          "192.0.2.13", self.cfg, self.save)
+
     def test_expiry_replacement_concurrency_and_cancellation(self):
         first, second = self.register("ai"), self.register("overleaf")
         config = self.manage("toolkit", first)["config"]
