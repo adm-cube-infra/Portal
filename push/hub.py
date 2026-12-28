@@ -182,7 +182,7 @@ def web_payload(receipt):
         dict(
             {k: receipt[k] for k in ("web", "principals", "revision", "run")},
             instances=receipt.get("instances", []),
-            token_history={site: {"through": record["through"]}
+            token_history={site: {k: record[k] for k in ("through", "reasons") if k in record}
                            for site, record in receipt.get("token_history", {}).items()},
         )
     ).encode()

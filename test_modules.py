@@ -453,6 +453,22 @@ class Instances(unittest.TestCase):
             self.change("enable",instance=app["instance"])
             resumed=project(25)
             self.assertEqual(edge.revoked_tokens(paused,resumed,{},25),{uid:23})
+            if kind == "ai":
+                revoked = dict(after=0, through=23, reason="revoked")
+                self.assertEqual(resumed["reasons"][uid], [revoked])
+                self.person["is_active"] = False
+                project(26)
+                self.person["is_active"] = True
+                restored = project(27)
+                self.assertEqual(restored["reasons"][uid], [
+                    revoked, dict(after=23, through=26, reason="disabled")])
+                for t in range(28, 100):
+                    self.person["is_active"] = bool(t % 2)
+                    snapshot = project(t)
+                self.assertEqual(len(snapshot["reasons"][uid]), 32)
+                self.assertEqual(snapshot["through"][uid], 98)
+                continue
+            self.assertNotIn("reasons", resumed)
             state["token_history"]=e.token_history(self.cfg,[],state,26)
             self.assertEqual(state["token_history"][key]["through"][uid],26)
 

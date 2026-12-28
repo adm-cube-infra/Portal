@@ -155,6 +155,9 @@ class Local(Response):
         headers = {"X-Cube-Revision": str(s["revision"])}
         if app in ("ai", "overleaf"):
             headers["X-Cube-Revoked-Through"] = str(cutoffs.get(uid, 0))
+            if app == "ai" and self.headers.get("X-Cube-Key-Status") == "1":
+                headers["X-Cube-Key-Reasons"] = json.dumps(
+                    s.get("reasons", {}).get(uid, []), separators=(",", ":"))
             if s.get("maintenance"):
                 return self.answer(423, **headers)
         if not grants.get(("external_" if ext else "") + app):
@@ -334,6 +337,8 @@ def instance_snapshot(app, grants, sessions, report=None):
         policy = grants.get("token_history", {}).get(key)
         if policy is not None:
             payload["through"] = policy["through"]
+            if kind == "ai" and policy.get("reasons"):
+                payload["reasons"] = policy["reasons"]
             payload["maintenance"] = app["phase"] == "maintenance"
     if kind == "usage":
         payload["sources"] = app.get("sources", [])

@@ -515,7 +515,11 @@ def token_history(config, users, previous, now):
         for a in config["modules"]
     ])
     entitled = {a["id"]: [] for a in instances}
+    ai = {a["id"] for a in instances if a["kind"] == "ai"}
+    disabled = set()
     for user in users:
+        if not user["is_active"] or user.get("archived"):
+            disabled.add(user["uuid"])
         rights = evaluate(view, user)
         for key, members in entitled.items():
             if rights[key]["value"]:
@@ -527,9 +531,18 @@ def token_history(config, users, previous, now):
             old = [uid for uid, rules in previous.get("web", {}).items() if rules.get(key)]
             last = dict(members=old, through={})
         through = last["through"].copy()
+        reasons = last.get("reasons", {}).copy()
         for uid in set(last["members"]).difference(members):
-            through[uid] = max(now, through.get(uid, 0))
+            start = through.get(uid, 0)
+            through[uid] = max(now, start)
+            if key in ai and now > start:
+                # Bound display history independently of the permanent cutoff.
+                event = dict(after=start, through=now,
+                             reason="disabled" if uid in disabled else "revoked")
+                reasons[uid] = reasons.get(uid, [])[-31:] + [event]
         result[key] = dict(members=sorted(members), through=through)
+        if key in ai and reasons:
+            result[key]["reasons"] = reasons
     return result
 
 
