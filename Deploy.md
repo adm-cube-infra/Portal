@@ -783,6 +783,6 @@ python3 cube-sso/bootstrap/web_listeners.py "$M" --id "$ID" --portal "$PORTAL" -
 
 ### Overleaf 存量账号
 
-管理端和 Overleaf 实例须使用同版 Portal 的策略服务、身份关联桥和 `edge/binding-site` 镜像。Toolkit RC3 在管理端升级时应用 `0002_leaf_transfer.sql`。手工升级请在门户数据库以表所有者执行 `GRANT DELETE ON public.link_pending TO "cube-policy";`，使站点回执与策略发布在同一数据库事务内完成交接。仅在两端更新后开放关联操作。
+管理端和 Overleaf 实例须使用同版 Portal 的策略服务、身份关联桥和 `edge/binding-site` 镜像。使用 Toolkit 升级管理端时，由迁移流程应用 `0002_leaf_transfer.sql`。手工升级请在门户数据库以表所有者执行 `GRANT DELETE ON public.link_pending TO "cube-policy";`，使站点回执与策略发布在同一数据库事务内完成交接。仅在两端更新后开放关联操作。
 
 超级管理员在「身份关联」选择具体实例。关联本地管理员会清除站点本地管理员标记，并在需要时为目标用户授予该实例访问、管理权限。普通账号仍需另行授权。等待策略生效，再用统一登录核对原项目、协作者和角色来源。解绑恢复为本地普通用户，撤回该关联自动迁入的管理权限。保留其他独立授权。详见[迁移与核验步骤](https://github.com/adm-cube-infra/Docs/blob/main/superadmin-guide/identity-mapping.md)。
