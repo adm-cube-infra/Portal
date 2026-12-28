@@ -1,9 +1,6 @@
 # Cube Portal
 
-通过 Toolkit 安装的站点请按[重装恢复清单](https://github.com/adm-cube-infra/Toolkit/blob/main/Recovery.md)手动备份每个实例。管理端与其他主机一起更换 SSH 密钥时，先从受信控制台核对新公钥，再在已恢复的管理端执行 `bin/rekey-hosts`。恢复连接仍需原 UUID、来源 IP 和实例凭据。
-
-
-[使用 Cube Toolkit 部署](https://github.com/adm-cube-infra/Toolkit/blob/main/Management.md) · [门户接入与移除](https://github.com/adm-cube-infra/Docs/blob/main/deployment/toolkit.md)
+[推荐部署 · Cube Toolkit](https://github.com/adm-cube-infra/Toolkit/blob/main/docs/management.md) · [手动部署](Deploy.md) · [平台文档](https://github.com/adm-cube-infra/Docs)
 
 超级管理员可预览受影响的账号与节点任务，轮换服务凭据。 详见[部署和维护指南](Deploy.md)。
 

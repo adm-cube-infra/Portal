@@ -1,7 +1,6 @@
 # Cube Portal 管理平台部署
 
-通过 Toolkit 安装的站点请按[重装恢复清单](https://github.com/adm-cube-infra/Toolkit/blob/main/Recovery.md)手动备份每个实例。管理端与其他主机一起更换 SSH 密钥时，先从受信控制台核对新公钥，再在已恢复的管理端执行 `bin/rekey-hosts`。恢复连接仍需原 UUID、来源 IP 和实例凭据。
-
+本页用于手动部署。使用统一工具时，请按[Cube Toolkit 指南](https://github.com/adm-cube-infra/Toolkit/blob/main/docs/management.md)操作。
 
 在已完成 [SSO 三节安装](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md) 的同一台 M 运行。只需要 SSO 和 Portal 两个仓库。Portal 内置管理机 SSH、sudo、策略回执与应用登记。计算节点和其他业务服务在验收之后按需接入。使用 Debian 13（amd64 或 arm64）、root Bash 和默认目录 `/root/lab`。以下是首次部署流程。
 
@@ -194,7 +193,6 @@ server {
  if ($ssl_server_name != @PORTAL@) {return 421;}
  ssl_certificate /root/lab/web.crt;
  ssl_certificate_key /root/lab/web.key;
-
 
  location = /cube-toolkit/ {
     allow @M@; allow @LAN@; deny all;
@@ -773,16 +771,15 @@ python3 cube-sso/bootstrap/web_listeners.py "$M" --id "$ID" --portal "$PORTAL" -
 - 计算节点换 IP 时，按地址维护流程更新解析。M 校验原 SSH 主机密钥，再更新本机授权和 W 上相应转发账号的 `from=` 与节点清单。检查 `journalctl -u cube-addresses`、新来源连接和最新台账采样。
 - 轮换失败后保留 M 的 `/root/lab/rotate-cN.json` 和 W 的 `cN/secrets/writer-change.json`。恢复连接后在门户重试，先回退未提交操作。已提交但清理回执缺失时，后台会继续确认。地址更新失败时，先确认各节点与 W 均可达，再重试 `cube-addresses.service` 并复核来源。不要手动清除未完成的事务文件。
 
-
-## Toolkit 接入与升级
+## 手动部署的门户支持 Toolkit 接入
 
 1. 旧管理机先备份数据库和站点配置，确认接入与证书任务已结束。使用原配置重新渲染，按 UUID 升级步骤依次重跑 `database/enroll.sql`、`database/instances.sql`。按首次安装步骤检查 `/etc/cube-links/toolkit-web.pub`（手动接入继续使用 `web.pub`）、`/root/lab/ca.crt`，不要替换已有密钥。同步安装全部 policy Python 文件、控制台静态资源与 `cube-policy.service`，执行 `systemctl daemon-reload && systemctl restart cube-policy`。
 2. 只在内网 Portal 域名的 HTTPS server 中加入上文 `/cube-toolkit/`，将 M 和 LAN 替换成实际地址，额外 Web 主机逐一放行真实来源 IP，保留最后的 deny all。同步维护 internal.template、guard/internal.conf 和 /etc/nginx/conf.d/internal.conf，执行 `nginx -t && systemctl reload nginx`。计算节点仍走 /join/，先安装 Compute 接入包，确保 cube-policy 可读 `/usr/local/share/cube-join/install.py`。
-3. 超级管理员登记实例，再下载 config.yaml。配置含 20 分钟有效的一次性令牌和管理公钥证书，按凭据保管。复制到该实例专属 Toolkit 目录，核对 UUID 和 TLS 路径，再执行 `bin/up`。多台 Web 和 Compute 共用一个接入名额。若安装失败，在原目录排障后重试。令牌一经领取立即作废，响应丢失且未保存回执时须先在门户取消，重新下载。Web 管理通道只在核对目标机 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 输出并确认启用后生效，按实例固定主机公钥。手动接入仍可查看 JSON 并按上文手册配置 SSH 信任。
-4. 正常卸载先停用并等策略生效，在本机运行 `bin/remove`。回执解除关联，保留数据，恢复时使用原目录与同一 UUID 的新配置。强制解除与取消只能撤销 IAM 侧关联，不能替代目标机清理。永久注销或归档后 UUID 不可复用。Usage 首次接入为所选已启用或维护中的节点创建采集配置。新增节点、调整范围或变更节点地址后，先在每个受影响的 Usage 目录执行 `bin/up`，查看门户采集配置是否已同步，再在相关计算节点执行 `bin/collect`。移除来源时同样需要两步同步以关闭旧连接。卸载 Usage 后在计算节点重新执行 `bin/collect`。配置回执只说明接入配置已写入，须在台账核对最新采样时间。
+3. 确认门户已能签发配置。目标机由 [Toolkit 接入流程](https://github.com/adm-cube-infra/Toolkit/blob/main/Deploy.md) 管理。手动接入时仍可查看 JSON 并按上文配置 SSH 信任。
+4. 退役、恢复和强制解除见[实例移除指南](https://github.com/adm-cube-infra/Toolkit/blob/main/docs/removal.md)。接入回执只确认配置交付，需按服务验证实际权限与数据。
 
 ### Overleaf 存量账号
 
-管理端和 Overleaf 实例须使用同版 Portal 的策略服务、身份关联桥和 `edge/binding-site` 镜像。使用 Toolkit 升级管理端时，由迁移流程应用 `0002_leaf_transfer.sql`。手工升级请在门户数据库以表所有者执行 `GRANT DELETE ON public.link_pending TO "cube-policy";`，使站点回执与策略发布在同一数据库事务内完成交接。仅在两端更新后开放关联操作。
+管理端和 Overleaf 实例须使用同版 Portal 的策略服务、身份关联桥和 `edge/binding-site` 镜像。手工升级请在门户数据库以表所有者执行 `GRANT DELETE ON public.link_pending TO "cube-policy";`，使站点回执与策略发布在同一数据库事务内完成交接。仅在两端更新后开放关联操作。
 
 超级管理员在「身份关联」选择具体实例。关联本地管理员会清除站点本地管理员标记，并在需要时为目标用户授予该实例访问、管理权限。普通账号仍需另行授权。等待策略生效，再用统一登录核对原项目、协作者和角色来源。解绑恢复为本地普通用户，撤回该关联自动迁入的管理权限。保留其他独立授权。详见[迁移与核验步骤](https://github.com/adm-cube-infra/Docs/blob/main/superadmin-guide/identity-mapping.md)。
