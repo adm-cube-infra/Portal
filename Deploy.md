@@ -1,7 +1,5 @@
 # Cube Portal 管理平台部署
 
-本页用于手动部署。使用统一工具时，请按[Cube Toolkit 指南](https://github.com/adm-cube-infra/Toolkit/blob/main/docs/management.md)操作。
-
 在已完成 [SSO 三节安装](https://github.com/adm-cube-infra/SSO/blob/main/Deploy.md) 的同一台 M 运行。只需要 SSO 和 Portal 两个仓库。Portal 内置管理机 SSH、sudo、策略回执与应用登记。计算节点和其他业务服务在验收之后按需接入。使用 Debian 13（amd64 或 arm64）、root Bash 和默认目录 `/root/lab`。以下是首次部署流程。
 
 首装时确认 `portal.ldap_reader` 与 SSO、Portal、Compute 三端一致，默认为 `CUBE_LDAP_READER`。自定义名称用 `CUBE_` 开头，后接大写英文字母或数字，允许用单个下划线分段，总长不超过 31。其余三个内置服务账号名称不可复用。旧环境的账号、策略和节点绑定不会随配置文件自动迁移。
@@ -771,12 +769,12 @@ python3 cube-sso/bootstrap/web_listeners.py "$M" --id "$ID" --portal "$PORTAL" -
 - 计算节点换 IP 时，按地址维护流程更新解析。M 校验原 SSH 主机密钥，再更新本机授权和 W 上相应转发账号的 `from=` 与节点清单。检查 `journalctl -u cube-addresses`、新来源连接和最新台账采样。
 - 轮换失败后保留 M 的 `/root/lab/rotate-cN.json` 和 W 的 `cN/secrets/writer-change.json`。恢复连接后在门户重试，先回退未提交操作。已提交但清理回执缺失时，后台会继续确认。地址更新失败时，先确认各节点与 W 均可达，再重试 `cube-addresses.service` 并复核来源。不要手动清除未完成的事务文件。
 
-## 手动部署的门户支持 Toolkit 接入
+## 旧门户升级接入接口
 
 1. 旧管理机先备份数据库和站点配置，确认接入与证书任务已结束。使用原配置重新渲染，按 UUID 升级步骤依次重跑 `database/enroll.sql`、`database/instances.sql`。按首次安装步骤检查 `/etc/cube-links/toolkit-web.pub`（手动接入继续使用 `web.pub`）、`/root/lab/ca.crt`，不要替换已有密钥。同步安装全部 policy Python 文件、控制台静态资源与 `cube-policy.service`，执行 `systemctl daemon-reload && systemctl restart cube-policy`。
 2. 只在内网 Portal 域名的 HTTPS server 中加入上文 `/cube-toolkit/`，将 M 和 LAN 替换成实际地址，额外 Web 主机逐一放行真实来源 IP，保留最后的 deny all。同步维护 internal.template、guard/internal.conf 和 /etc/nginx/conf.d/internal.conf，执行 `nginx -t && systemctl reload nginx`。计算节点仍走 /join/，先安装 Compute 接入包，确保 cube-policy 可读 `/usr/local/share/cube-join/install.py`。
-3. 确认门户已能签发配置。目标机由 [Toolkit 接入流程](https://github.com/adm-cube-infra/Toolkit/blob/main/Deploy.md) 管理。手动接入时仍可查看 JSON 并按上文配置 SSH 信任。
-4. 退役、恢复和强制解除见[实例移除指南](https://github.com/adm-cube-infra/Toolkit/blob/main/docs/removal.md)。接入回执只确认配置交付，需按服务验证实际权限与数据。
+3. 确认门户能登记业务实例。选择“手动接入配置”，按服务手册保存本站 JSON，并配置 SSH 信任。手动部署使用本机生成的 `web` 密钥。服务单元另行读取的 `toolkit-web.pub` 用于接入接口，按上文在管理机生成。
+4. 检查策略回执并验证授权和业务数据。强制解除只影响门户记录，原主机上的服务和数据须由管理员单独处理。
 
 ### Overleaf 存量账号
 
