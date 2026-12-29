@@ -206,7 +206,7 @@ def rollback():
     file = root / (uid + ".json")
     if j["record"] is None:
         file.unlink(missing_ok=True)
-    else:
+    elif not file.exists() or json.loads(file.read_text()) != j["record"]:
         write_json(file, j["record"])
     finish()
 

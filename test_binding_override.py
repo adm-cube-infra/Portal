@@ -120,3 +120,33 @@ class HomeChecks(unittest.TestCase):
                 self.assertFalse(home_ok(str(home), uid))
             home.chmod(0o600)
             self.assertFalse(home_ok(str(home), uid))
+
+class UndoTests(unittest.TestCase):
+    def test_unchanged_record_needs_no_rewrite_when_save_failed(self):
+        source = Path(__file__).parent / "bindings" / "node.py"
+        spec = importlib.util.spec_from_file_location("cube_node", source)
+        node = importlib.util.module_from_spec(spec)
+        with patch.object(Path, "mkdir"), patch("os.umask"), patch.dict(os.environ):
+            spec.loader.exec_module(node)
+        with tempfile.TemporaryDirectory() as folder:
+            node.root = Path(folder)
+            node.journal = node.root / "undo"
+            row = "cubehold1234:x:64000:1234::/nonexistent:/usr/sbin/nologin".split(":")
+            target = "aa:*:1234:1234::/disk/aa:/bin/zsh".split(":")
+            record = dict(uid="1234", state="bound", shell=target[-1])
+            file = node.root / "1234.json"
+            file.write_text(json.dumps(record))
+            (node.root / "1234.tmp").mkdir()
+            node.journal.write_text(json.dumps(dict(
+                name="aa", uid="1234", gid="1234", op="freeze", account=row,
+                names=[row[0]], numbers=[row[2]], shadow=[], mapping=None,
+                target=target, record=record,
+            )))
+            node.check_instance = Mock()
+            node.passwd = lambda service, name: target if service == "sss" else row
+            node.shadow = lambda name: []
+            node.set_mapping = Mock()
+            node.refresh_identity = Mock()
+            node.rollback()
+            self.assertFalse(node.journal.exists())
+            self.assertEqual(json.loads(file.read_text()), record)
