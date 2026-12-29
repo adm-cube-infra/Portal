@@ -53,10 +53,10 @@ async function loadProfile(subject, notice = "") {
           "Host cube-" +
           n +
           "\n    HostName " +
-          h +
+          sshHost(d.lan?.[n], h) +
           "\n    User " +
           d.username +
-          "\n    Port 22" +
+          (SSH_PORT === 22 ? "" : "\n    Port " + SSH_PORT) +
           (d.external?.[n]
             ? "\n\nHost cube-" +
               n +
@@ -142,9 +142,9 @@ async function loadProfile(subject, notice = "") {
                     " · UID " + (d.info[n]?.uid ?? "未报告") +
                     (d.info[n]?.online ? " · 节点回执在线" : " · 节点回执过期")),
                 ) +
-                connectionLines(d.lan?.[n], h, d.external?.[n]) +
+                connectionLines(d.lan?.[n], h, d.external?.[n], d.externalStatus?.[n]) +
                 '<div class="record"><code>' +
-                esc("ssh -p 22 " + d.username + "@" + h) +
+                esc(sshCommand(d.username, d.lan?.[n], h)) +
                 "</code><button data-copy>复制内网命令</button></div>" +
                 (d.external?.[n] ? '<div class="record"><code>' +
                 esc("ssh -o 'ProxyCommand=cloudflared access ssh --hostname %h' " + d.username + "@" + d.external[n]) +

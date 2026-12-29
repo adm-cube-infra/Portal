@@ -64,11 +64,14 @@ python3 -m unittest test_config
 
 ## 应用与计算节点接入
 
+超级管理员从「授权管理 → 应用管理」进入同一窗口。「应用登记」用于 AI、Usage、Overleaf 和通用 OIDC。「计算节点接入」用于登记、确认和维护节点。「BMC 接入」按设备生成 RADIUS 配置。切换分区可保留未提交内容，关闭窗口后重新领取所需凭据。
+
+
 Portal 和 SSO 部署在管理节点上。初始化目录只包含管理节点和 IAM。配置完成后，超级管理员可以按需添加多个 AI、Overleaf、Usage 或通用 OIDC 实例。同类型应用分别授权，显示名称可以修改，实例标识用于区分凭据、权限和回执。
 
 在应用管理中登记内网地址和可选的公网地址，保存后领取该实例的接入配置。部署接收端时使用独立目录和端口，按 [反向代理示例](edge/module.nginx) 配置回调。保存好管理端的 `/etc/cube-policy/module-key`。Usage 需要单独的 `summary_token`，个人中心按授权读取各实例的用量。公网发布还需要配置对应的 Tunnel 和 Access 策略。
 
-在计算节点接入页面逐台登记，从门户领取安装命令和令牌。节点完成核验后再确认启用。取消接入会撤销 IAM 中的登记，节点侧已安装的组件由运维人员处理。Compute 可以先于 Usage 启用，采集端按需配置。升级保留 PostgreSQL 接入记录和运行时的 `registered.json`。
+在「应用管理 → 计算节点接入」逐台登记，从门户领取安装命令和令牌。节点完成核验后再确认启用。取消接入会撤销 IAM 中的登记，节点侧已安装的组件由运维人员处理。Compute 可以先于 Usage 启用，采集端按需配置。升级保留 PostgreSQL 接入记录和运行时的 `registered.json`。
 
 管理端需要专用 Ed25519 密钥对 `/etc/cube-links/node` 和 `node.pub`。私钥由管理端保管。将渲染后的 `bindings/node.py` 和两个 `cube-links-recover` 单元随 Compute 接入包放入 `bindings/`。新节点认领时提交 SSH 主机公钥，管理端严格核对后再执行关联命令。
 

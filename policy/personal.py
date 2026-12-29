@@ -3,7 +3,7 @@
 import threading, ipaddress, socket
 import http.client
 import base64, hashlib, hmac, json, os, re, psycopg, subprocess, time, uuid
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 import engine as e
 import storage
@@ -343,13 +343,8 @@ def handle(route, data, actor, get, config):
                 ],
             )
         if own:
-            domain = os.environ.get("CUBE_EXTERNAL_DOMAIN")
             response["lan"] = {n: lan_address(n) for n in hosts}
-            response["external"] = {
-                n: node_host(n, domain)
-                for n in hosts
-                if domain and rights.get("ssh_external_" + n, {}).get("value")
-            }
+            response["external"], response["externalStatus"] = external_ssh(rights, db=db)
             response["rights"] = [
                 dict(title=e.KEYS[k], source=v["source"], value=v["value"])
                 for k, v in e.display_rights(rights).items()
@@ -382,6 +377,63 @@ def handle(route, data, actor, get, config):
             except (OSError, ValueError):
                 pass
         return response
+
+
+def management_ssh_active():
+    # The management tunnel is installed manually, outside enrollment.
+    if not Path("/etc/ssh/cube-external.conf").is_file():
+        return False
+    try:
+        unit = subprocess.run(
+            ["/usr/bin/systemctl", "is-active", "cube-external.service"],
+            capture_output=True, timeout=1,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if unit.returncode == 0 and unit.stdout.strip() == b"active":
+        return True
+    return False if unit.stdout.strip() in (b"inactive", b"failed") else None
+
+
+def external_ssh(rights, *, db=None, node=None):
+    """Return usable SSH addresses and IAM root diagnostics for the current user."""
+    root = rights["iam_root"]["value"]
+    nodes = [
+        n for n in e.NODES
+        if (not node or node == n) and rights["ssh_" + n]["value"]
+        and (root or rights[e.EXTERNAL[n]]["value"])
+    ]
+    domain = os.getenv("CUBE_EXTERNAL_DOMAIN")
+    addresses, status, enrolled = {}, {}, {}
+    if any(n != "m" for n in nodes):
+        with nullcontext(db) if db is not None else storage.connect() as conn:
+            # The policy flag is set before Tunnel, Access and DNS converge.
+            enrolled = {n: (phase, wan) for n, phase, wan in conn.execute(
+                "SELECT id,phase,wan FROM enrolled"
+            )}
+    for n in nodes:
+        message = None
+        if n == "m":
+            active = management_ssh_active()
+            if active is None:
+                message = "无法确认管理节点外网 SSH 服务状态"
+            elif not active:
+                message = "该节点尚未开通外网 SSH"
+        else:
+            phase, wan = enrolled.get(n, (None, False))
+            if not wan:
+                message = "该节点尚未开通外网 SSH"
+            elif phase != "active":
+                message = "该节点外网 SSH 尚未就绪"
+        if not message and not domain:
+            message = "尚未配置外网域名"
+        if not message and not rights[e.EXTERNAL[n]]["value"]:
+            message = "当前策略未允许外网 SSH"
+        if not message:
+            addresses[n] = node_host(n, domain)
+        elif root:
+            status[n] = message
+    return addresses, status
 
 
 def lan_address(app):

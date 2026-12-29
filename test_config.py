@@ -152,6 +152,7 @@ class ConfigTest(unittest.TestCase):
         self.data["site"]["host_suffix"] = "-blue"
         self.data["portal"]["ssh_port"] = 222
         self.render()
+        self.assertIn("const SSH_PORT = 222;", (self.target / "policy/app.js").read_text())
         root = self.target / "policy"
         seed = dict(id="c1", host="198.51.100.1", watch="1", gid=32050,
                     dns="server1", title="Compute 1", instance="186a9aae-c450-4d51-a1e2-c991f785d78e", registered=True)

@@ -69,9 +69,18 @@ function internalLabel(lan, target) {
   return esc(lan.name + " / " + resolved +
     (target && lan.ip !== target ? " · 配置地址 " + target : ""));
 }
-function connectionLines(lan, ip, wan) {
-  return "<small>内网访问：" + internalLabel(lan, ip) + ":22</small>" +
-    (wan ? "<br><small>外网访问：" + esc(wan) + ":443 · cloudflared</small>" : "");
+const SSH_PORT = 22;
+function sshHost(lan, ip) {
+  return lan?.name || ip;
+}
+function sshCommand(user, lan, ip, port = SSH_PORT) {
+  return "ssh " + (Number(port) === 22 ? "" : "-p " + port + " ") +
+    user + "@" + sshHost(lan, ip);
+}
+function connectionLines(lan, ip, wan, status) {
+  return "<small>内网访问：" + internalLabel(lan, ip) + ":" + SSH_PORT + "</small>" +
+    (wan ? "<br><small>外网访问：" + esc(wan) + ":443 · cloudflared</small>" : "") +
+    (!wan && status ? "<br><small>" + esc(status) + "</small>" : "");
 }
 function personal() {
   document.title = (state.iam ? "个人中心" : state.personal[0]?.title || "节点") + " · Cube ID";
@@ -106,7 +115,7 @@ function personal() {
       const icon = app.icon || icons[app.title];
       const image = icon ? '<img class="app-icon" alt="" src="/static/cube/'+icon+'.svg">' : '<div class="tile-icon">'+cubeIcon(app.host?"server":"cube")+'</div>';
       const caption=app.caption || app.allowed.join(" · ");
-      const actions=app.host ? connectionLines(app.lan,app.host,app.wan)+'<code>ssh -p 22 '+esc(state.username)+'@'+esc(app.host)+'</code><button class="goto-ssh" data-section="connect">连接配置 ↗</button>' :
+      const actions=app.host ? connectionLines(app.lan,app.host,app.wan,app.wanStatus)+'<code>'+esc(sshCommand(state.username,app.lan,app.host))+'</code><button class="goto-ssh" data-section="connect">连接配置 ↗</button>' :
         entries(app.links).map(([name,url])=>{
           const host = new URL(url,location.href).hostname;
           const label = app.lan?.name === host ? internalLabel(app.lan) : esc(host);
@@ -161,7 +170,7 @@ function application(app) {
     (app.lan || app.host ? "<small>" + internalLabel(app.lan,app.host) + "</small>" : "") +
     "</h4>" +
     (app.hint && app.id !== "iam" ? "<p>" + esc(app.hint) + "</p>" : "") +
-    (!state.delegated && app.id === "iam" ? "<p>超级管理员拥有全部应用、节点和 authentik 原生后台权限，可继续授予超级管理员。</p>" : "") +
+    (!state.delegated && app.id === "iam" ? "<p>超级管理员继承全部应用、节点和 authentik 原生后台权限，可继续授予超级管理员。外网 SSH 还需开通入口，并受外网模式与全局策略限制。</p>" : "") +
     (!state.delegated && app.id === "ai" ? "<p>超级管理员可管理 Cube AI 系统设置与密钥。</p>" : "") +
     modeField(app) +
     rows(
@@ -744,7 +753,7 @@ const accountLabels = {
 function accountControls() {
   const users = kind === "users";
   $("#note-edit").hidden = !users || !canEditNote(id);
-  $("#module-open").hidden=state.delegated;$("#nodes-open").hidden=state.delegated;
+  $("#module-open").hidden=state.delegated;
   $("#owner-email").hidden=!users || !state.bindingOwner || !state.emailTargets[state.bindingOwner];
   if(state.bindingOwner){
     const label=state.emailTargets[state.bindingOwner];
@@ -1168,9 +1177,10 @@ function clearJoin(){
 }
 const nodeLabels={archiving:"归档中",new:"待接入",cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",rotate:"等待轮换凭据",update:"等待更新组件"};
 const nodeOps={cancel:"取消本次接入",publish:"开通外网 SSH",unpublish:"撤下外网 SSH",ticket:"重新签发令牌",enable:"确认启用",maintain:"进入维护",disable:"停用",detach:"强制解除",archive:"永久归档",retry:"重试",rotate:"轮换通信与采集凭据",update:"更新组件"};
-let nodePoll,nodeBusy=false,nodeActionError="";
+let nodePoll,nodeBusy=false,nodeActionError="",nodeSession=null;
 async function nodes(data={op:"list"}) {
-  if(nodeBusy)return;
+  const session=nodeSession;
+  if(!session||nodeBusy)return;
   clearTimeout(nodePoll);
   nodeBusy=true;
   $("#nodes-register").inert=$("#node-cards").inert=true;
@@ -1181,10 +1191,16 @@ async function nodes(data={op:"list"}) {
     const readNodes=async()=>{
       for(let i=0;;i++){
         try{return await request("nodes",{op:"list"})}
-        catch(err){if(i===4)throw err;await new Promise(r=>setTimeout(r,1000))}
+        catch(err){
+          if(i===4||session!==nodeSession)throw err;
+          await new Promise(r=>setTimeout(r,1000));
+          if(session!==nodeSession)throw err;
+        }
       }
     };
     const out=data.op==="list"?await readNodes():await request("nodes",data);
+    if(out.revision){submitted(out);monitor();}
+    if(session!==nodeSession)return;
     if(out.token){
       $("#join-code").hidden=false;
       $("#join-token").value=out.token;
@@ -1196,9 +1212,9 @@ async function nodes(data={op:"list"}) {
       $("#join-code").dataset.node=out.id;
       $("#nodes-register").reset();
     }
-    if(out.revision){submitted(out);monitor();}
     if(data.op!=="list")nodeActionError="";
     const {items,events,occupant,joinOps,nextDns}=out.items?out:await readNodes();
+    if(session!==nodeSession)return;
     $("#node-dns-hint").hidden=!nextDns||!!occupant;
     $("#node-next-dns").textContent=nextDns||"";
     const current=items.find(x=>x.id===occupant);
@@ -1221,6 +1237,7 @@ async function nodes(data={op:"list"}) {
     if(!items.some(x=>x.phase==="ticket"&&x.valid&&x.id===$("#join-code").dataset.node)){clearJoin()}
     $("#node-error").textContent=nodeActionError;
   }catch(e){
+    if(session!==nodeSession)return;
     if(data.op!=="list")nodeActionError=e.message;
     $("#nodes-register button").disabled=true;
     $("#node-cards").replaceChildren();
@@ -1229,12 +1246,9 @@ async function nodes(data={op:"list"}) {
   finally{
     nodeBusy=false;
     $("#nodes-register").inert=$("#node-cards").inert=false;
-    if($("#nodes-dialog").open)nodePoll=setTimeout(()=>nodes(),3500);
+    if(nodeSession)nodePoll=setTimeout(()=>nodes(),session===nodeSession?3500:0);
   }
 }
-$("#nodes-open").onclick=()=>{$("#node-cards-query").value="";$("#nodes-dialog").showModal();nodes()};
-$("#nodes-close").onclick=()=>$("#nodes-dialog").close();
-$("#nodes-dialog").onclose=()=>{clearTimeout(nodePoll);nodeActionError="";clearJoin()};
 $("#nodes-register").onsubmit=e=>{e.preventDefault();if(blocked||$("#nodes-register button").disabled)return;nodes({op:"register",...Object.fromEntries(new FormData(e.target))})};
 $("#node-cards").onclick=e=>{
   const {node:id,epoch,op}=e.target.dataset;
@@ -1243,7 +1257,7 @@ $("#node-cards").onclick=e=>{
 
 // Application instances are managed only from the superuser console.
 (() => {
-  const dialog = $("#module-dialog"), list=$("#module-list"), form=$("#module-add");
+  const dialog = $("#module-dialog"), list=$("#module-list"), form=$("#module-add"), bmc=$("#bmc-add");
   const types={ai:"Cube AI",overleaf:"Overleaf",usage:"Cube Usage",oidc:"OIDC",bmc:"BMC"};
   const labels={ready:"待启用",active:"已启用",maintenance:"维护中",disabled:"已停用"};
   const actions={rekey:"轮换接入密钥",scope:"管理范围",enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"永久注销",credentials:"手动接入配置",toolkit:"下载 config.yaml",cancel:"取消接入",detach:"强制解除"};
@@ -1285,18 +1299,30 @@ $("#node-cards").onclick=e=>{
   const notice=msg=>$("#module-notice").textContent=msg;
   function fields(){
     const type=form.elements.kind.value;
-    form.elements.title.required=type!=="bmc";
-    form.elements.title.placeholder=type==="bmc"?"可选，默认使用 BMC 和 IP":"";
-    form.querySelector("button").textContent=type==="bmc"?"生成 RADIUS 配置":"登记应用";
     for(const el of form.querySelectorAll("[data-for]")){
       el.hidden=!el.dataset.for.split(" ").includes(type);
       el.querySelectorAll("input").forEach(x=>x.disabled=el.hidden);
     }
   }
   form.elements.kind.onchange=()=>{conceal();fields()};
-  $("#module-bmc").onclick=()=>{
-    form.reset();form.elements.kind.value="bmc";conceal();fields();form.elements.ip.focus();
-  };
+  const panels=dialog.querySelectorAll(".module-buttons > [aria-controls]");
+  function selectPanel(button){
+    const compute=button.id==="module-compute";
+    for(const option of panels){
+      option.setAttribute("aria-pressed",String(option===button));
+      document.getElementById(option.getAttribute("aria-controls")).hidden=option!==button;
+    }
+    $("#module-panel").hidden=compute;
+    if(compute && !nodeSession){
+      nodeSession={};
+      $("#node-cards-query").value="";
+      nodes();
+    }
+    if(!compute && catalog && (blocked||catalog.revision!==state.config.revision))render();
+  }
+  for(const button of panels){
+    button.onclick=()=>selectPanel(button);
+  }
   async function render(){
     clearTimeout(timer);
     if(!dialog.open || writing)return;
@@ -1305,7 +1331,7 @@ $("#node-cards").onclick=e=>{
       if(!dialog.open)return;
       const pending=catalog.busy||blocked;
       notice(pending?"策略同步中 · 版本 "+catalog.revision:catalog.occupant?"正在接入 "+catalog.occupant+"，请先完成或取消。":"已生效 · 版本 "+catalog.revision);
-      form.querySelector("button").disabled=pending;
+      form.querySelector("button").disabled=bmc.querySelector("button").disabled=pending;
       function summary(row,state){
         return '<section data-instance-row="'+esc(row.instance)+'"><div class="bar"><strong>'+esc(row.title)+'</strong><span>'+state+'</span></div><p>'+esc(row.origin||row.id)+'</p>'+uuidLine(row.instance)+'</section>';
       }
@@ -1342,7 +1368,7 @@ $("#node-cards").onclick=e=>{
   }
   async function write(data){
     if(writing || !catalog || ((blocked||catalog.busy)&&data.op!=="detach"))return;
-    writing=true;form.inert=list.inert=true;
+    writing=true;form.inert=bmc.inert=list.inert=true;
     conceal();
     $("#module-config").hidden=true;
     $("#module-config").textContent="";
@@ -1384,12 +1410,13 @@ $("#node-cards").onclick=e=>{
         $("#module-list-query").value="";
         $("#registered-instance").innerHTML="已登记"+uuidLine(result.instance);
         if(dialog.open && data.kind==="bmc")pendingDevice=result.instance;
-        form.reset();fields();
+        if(data.kind==="bmc")bmc.reset();
+        else{form.reset();fields()}
       }
       submitted(result);monitor();
       timer=setTimeout(render,350);
     }catch(e){notice(e.message)}
-    finally{writing=false;form.inert=list.inert=false}
+    finally{writing=false;form.inert=bmc.inert=list.inert=false}
   }
   list.onclick=async e=>{
     const btn=e.target.closest("[data-act]");if(!btn)return;
@@ -1430,20 +1457,34 @@ $("#node-cards").onclick=e=>{
     const data=new FormData(form);
     write({op:"register",...Object.fromEntries(data),...selection(form)});
   };
+  bmc.onsubmit=e=>{
+    e.preventDefault();
+    write({op:"register",kind:"bmc",...Object.fromEntries(new FormData(bmc))});
+  };
   $("#module-open").onclick=()=>{
     if(!discard())return;
     $("#module-sources").innerHTML=sourceFields();
-    form.querySelector("button").disabled=true;
+    form.querySelector("button").disabled=bmc.querySelector("button").disabled=true;
     // Discard actions from the previous catalog before fetching its current revision.
     catalog=null;
     list.replaceChildren();
     $("#module-list-query").value="";
     $("#registered-instance").replaceChildren();
+    selectPanel($("#module-app"));
     dialog.showModal();fields();render();
   };
   $("#module-close").onclick=()=>dialog.close();
-  $("#module-compute").onclick=()=>{dialog.close();$("#nodes-open").click()};
-  dialog.onclose=()=>{pendingDevice=null;conceal();clearTimeout(timer);$("#module-config").textContent="";$("#module-config").hidden=true};
+  dialog.onclose=()=>{
+    nodeSession=null;
+    clearTimeout(nodePoll);
+    nodeActionError="";
+    clearJoin();
+    pendingDevice=null;
+    conceal();
+    clearTimeout(timer);
+    $("#module-config").textContent="";
+    $("#module-config").hidden=true;
+  };
 })();
 
 // Private material is never embedded in the listing, audit, URL or local storage.

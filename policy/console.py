@@ -512,6 +512,7 @@ class Handler(BaseHTTPRequestHandler):
                             raise PermissionError()
                     elif not mine["iam"]["value"]:
                         raise PermissionError()
+                    external, external_status = personal.external_ssh(mine, node=node)
                     apps = []
                     for app in e.APPS:
                         if node and app["id"] != node:
@@ -527,10 +528,8 @@ class Handler(BaseHTTPRequestHandler):
                                     host=app.get("host"),
                                     node=app["id"],
                                     lan=personal.lan_address(app["id"]),
-                                    wan=personal.node_host(app["id"], domains[1])
-                                    if app.get("host")
-                                    and mine[app["external"]]["value"]
-                                    else None,
+                                    wan=external.get(app["id"]),
+                                    wanStatus=external_status.get(app["id"]),
                                     links=browser_links(app, self.headers["Host"]) if not app.get("published") or mine[app["external"]]["value"] or not domains[1] or self.headers["Host"]!="portal"+suffix+"."+domains[1] else {},
                                     hint=app.get("hint"),
                                 )

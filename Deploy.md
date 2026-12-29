@@ -375,6 +375,10 @@ bash edge/install-addresses controller "$endpoint" "$M" "$ID"
 bash /root/lab/cube-portal/management/install
 ```
 
+SSH 密码认证先用节点本地策略检查授权。未获授权时，PAM 直接按失败路径延迟返回，跳过本地和 LDAP 密码校验。因此目录侧不会记录这类密码尝试，排查时查看节点的 SSH 失败日志。已授权用户仍走原密码栈。密钥登录和密码登录均保留 account 阶段复核。外网入口的 `/etc/pam.d/cube-external` 须继续包含 `@include sshd`。
+
+升级时保留本地控制台和已登录的维护会话，先更新管理节点，再逐台更新计算节点。检查 `/etc/pam.d/sshd` 中的 `pam_faildelay.so` 和 `auth requisite pam_exec.so quiet /usr/local/sbin/cube-ssh` 均位于 `@include cube-auth` 前。分别验证应急账号、已授权账号和未授权测试账号。对同一未授权账号，在同一入口用相同客户端分别提交正确和错误密码，两次均应延迟提示拒绝，重试次数和最终断开方式相同。已启用外网时也要在外网入口复核。
+
 另开终端以 akadmin 登录管理 IP，核对 `id`、`sudo -n id -u`。若身份查不到，先检查 LDAP 的 636 证书、reader 密码和策略回执。恢复时在本地控制台还原 `m-ssh-before.tar`，核对新增的 `60-cube.conf`、sudo 和 PAM 文件，验证 `sshd -t`、`visudo -c` 后再重新加载 SSH。
 
 ## 5. 验收与接入
@@ -479,7 +483,7 @@ source site
 editor src/Portal/config.yaml
 python3 src/Portal/configure.py --config "$BASE/src/Portal/config.yaml" --output "$BASE/portal-wan"
 install -m644 portal-wan/native-admin.json /etc/cube-policy/
-install -m644 portal-wan/policy/{node_cloud,console}.py /usr/local/lib/cube-policy/
+install -m644 portal-wan/policy/{node_cloud,console,personal}.py /usr/local/lib/cube-policy/
 systemd-creds encrypt --with-key=host --name=cloud portal-wan/credentials/cloud guard/cloud.cred
 install -d /etc/systemd/system/cube-enroll.service.d
 printf '[Service]\nLoadCredentialEncrypted=cloud:/root/lab/guard/cloud.cred\n' >/etc/systemd/system/cube-enroll.service.d/cloud.conf
@@ -492,11 +496,13 @@ systemctl daemon-reload
 systemctl enable --now cube-access-cleanup.timer
 systemctl is-active cube-access-cleanup.timer
 systemctl restart cube-policy
+# 以下仅在准备发布管理节点外网 SSH 时执行。
 sed 's/@NODE@/m/g' cube-portal/management/ssh/sshd.conf >/etc/ssh/cube-external.conf
 echo '@include sshd' >/etc/pam.d/cube-external
 install -m644 cube-portal/management/ssh/cube-external.service /etc/systemd/system/
 sshd -t -f /etc/ssh/cube-external.conf
 systemctl daemon-reload
+# 完成下文管理节点的 Access、Tunnel 和 DNS 配置后再启用。
 systemctl enable --now cube-external
 ```
 
@@ -606,7 +612,17 @@ nginx -t && systemctl reload nginx
 
 在 Zero Trust 创建专用管理 Tunnel，在 M 按该 Tunnel 的安装指令运行 cloudflared。每个 Web 公网主机名指向 `https://127.0.0.1:8443`，分别设置 Origin Server Name 和 HTTP Host Header 为对应公网域名，保留 TLS 验证。管理节点 SSH 指向 `ssh://127.0.0.1:2222`。计算节点只从门户“开通外网 SSH”逐台发布。
 
-从不解析内网域名的客户端分别验证已授权、无授权、退出和撤权，核对各 OIDC 回调。SSH 客户端使用 `ProxyCommand cloudflared access ssh --hostname %h` 并继续按节点要求认证。撤下时先从门户撤销节点外网，再清理本次管理 Tunnel 的路由、应用、DNS 和身份源。不要删除共享对象。
+### 核对 SSH 外网权限和连接配置
+
+在授权表单中核对目标节点的「SSH 登录」和「外网访问模式」。禁止外网访问会阻止所有账号从外网连接。跟随使用权限时沿用 SSH 登录授权，独立授权时还需允许「外网访问」。IAM 超级管理员继承两个权限，仍受全局强制拒绝、外网模式和节点启用状态限制。账号还需要有效计算身份。授予权限不会自动发布入口。
+
+「连接配置」只对具备两项有效权限、已配置外网域名且入口已就绪的节点提供外网地址、cloudflared 命令和 VS Code 配置。超级管理员可以在自己有 SSH 登录权限的节点下查看未开通或未就绪的提示。排查时按以下顺序核对。
+
+1. 在 M 核对 `/etc/cube-policy/domains.env` 中的 `CUBE_EXTERNAL_DOMAIN` 和 `CUBE_HOST_SUFFIX`。检查生成的节点域名与实际公网路由一致。
+2. 管理节点由管理员手工发布。门户检查 `/etc/ssh/cube-external.conf` 存在且 `systemctl is-active cube-external.service` 返回 `active`。此检查只能确认本机服务，无法发现单独删除的 Cloudflare 路由或 DNS。若只保留 Web 外网访问，停用该 SSH 专用单元。
+3. 计算节点须在门户完成「开通外网 SSH」，等待节点回到「已启用」且外网开关已打开。发布中或失败时检查接入进度和回执。即使授权已生效，此时也不会生成外网连接命令。
+
+从不解析内网域名的客户端分别验证已授权、无授权、退出和撤权，核对各 OIDC 回调。SSH 客户端使用 `ProxyCommand cloudflared access ssh --hostname %h` 并继续按节点要求认证。撤下时先从门户逐台撤销计算节点外网。在 M 执行 `systemctl disable --now cube-external.service`，确认专用 SSH 已停止，再清理本次管理 Tunnel 的路由、应用、DNS 和身份源。不要删除共享对象。
 
 ## 可选模块 · BMC
 
@@ -704,7 +720,7 @@ web_trust:
 |---|---|
 | 授权管理 → 证书管理 | 目录查询、组同步、统一退出、门户 OIDC、LDAP、节点受限 SSH 私钥。只有超级管理员可显式查看和下载。核对新指纹、记录及回执，另开浏览器登录。LDAP 和 SSH 要求所有在用计算节点在线，受限 SSH 使用登记的主机公钥。 |
 | 应用管理 → 维护 → 轮换接入密钥 | 已部署的 Web 实例更新本实例凭据并重建相应容器。检查接收端与关联服务，启用后验证 SSO 和退出。待启用的新应用和通用 OIDC 需手动取用新配置。BMC 需手工填入设备。 |
-| 计算节点接入 → 进入维护 → 轮换通信与采集凭据 | 更新推送密钥和节点令牌，有本地托管采集配置时一并轮换转发和数据库凭据。核对维护事件，重新启用后检查回执与台账时间。 |
+| 应用管理 → 计算节点接入 → 进入维护 → 轮换通信与采集凭据 | 更新推送密钥和节点令牌，有本地托管采集配置时一并轮换转发和数据库凭据。核对维护事件，重新启用后检查回执与台账时间。 |
 
 参考路径下的当前值以 /root/lab/guard、reader.secret、reader、portal.secret、/etc/cube-links 和各站点运行目录为准。不要用旧引导配置回灌。旧版升级需先协调目录中服务账号和令牌名称、LDAP 授权表达式、所有节点的 SSSD 绑定 DN 和查询过滤器。不要重跑目录初始化覆盖现网。同步更新 SSO 的 slo/server.py、Portal 的 policy、enforce、edge、bindings 以及证书单元。各 Web 接收端按自身部署文档重新运行 install-receiver，异机重装 install-web-trust。部署后执行 systemctl daemon-reload，重启 cube-policy、cube-delivery、cube-slo，并检查 cube-roles。重打计算节点接入包，更新在用节点上的受限命令和会话采样器。参考目录以外的密钥副本由运维单独更新。
 

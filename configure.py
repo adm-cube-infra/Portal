@@ -258,14 +258,7 @@ def generate(cfg):
     for file in ["policy/enroll.py", "policy/provision.py", "policy/nginx.inc"]:
         edit(file, {"192.0.2.0/24": network})
     edit("policy/index.html", {"192.0.2.126": str(network[1])})
-    for file in ["policy/personal.js", "policy/app.js"]:
-        pairs = {"ssh -p 22 ": "ssh -p " + str(p["ssh_port"]) + " "}
-        pairs.update(
-            {"Port 22": "Port " + str(p["ssh_port"])}
-            if "personal" in file
-            else {":22</small>": ":" + str(p["ssh_port"]) + "</small>"}
-        )
-        edit(file, pairs)
+    edit("policy/app.js", {"const SSH_PORT = 22;": f'const SSH_PORT = {p["ssh_port"]};'})
     edit("edge/usage.nginx", {":14885": ":" + str(ports["usage"])})
     check(
         re.fullmatch("[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+", p["admin_email"]), "admin_email"
