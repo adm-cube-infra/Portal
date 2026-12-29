@@ -51,14 +51,19 @@ expr = (
     + f'    "cube_native_admin": "allow" if {rootcheck} else "deny",\n'
     + "}"
 )
+# An installation with no published applications has no dynamic claims yet.
+existing = next(
+    (r["expression"] for r in rows("propertymappings/provider/scope")
+     if r.get("name") == "Cube Cloudflare lab grants"),
+    "",
+)
 expr = (
     expr[:-1]
     + "".join(
         "    " + l.strip() + "\n"
-        for l in find("propertymappings/provider/scope", "Cube Cloudflare lab grants")[
-            "expression"
-        ].splitlines()
-        if "external_" in l
+        for l in existing.splitlines()
+        if l.strip().startswith(('"external_', '"ssh_external_'))
+        and not l.strip().startswith(('"external_iam"', '"ssh_external_m"'))
     )
     + "}"
 )

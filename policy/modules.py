@@ -14,7 +14,7 @@ TYPES = {
     "overleaf": ("/oidc/login/callback", "/oidc/login", True, True),
     "usage": ("/auth/callback", "/auth/cube", True, True),
     "oidc": ("", "", False, False),
-    "bmc": (None, "", False, False),
+    "bmc": (None, "", True, False),
 }
 TRANSITIONS = {
     "ready": {"enable": "active", "remove": "removed"},
@@ -205,7 +205,9 @@ def credentials(app):
     if app.get("radiusIp"):
         site = radius_site()
         result = dict(instance=app["instance"], ip=app["radiusIp"], server=site["server"], port=site["port"],
-                      secret=radius_secret(app), administrator="H=4", kvm=True, vmedia=True)
+                      secret=radius_secret(app), administrator="H=4")
+        if app.get("adminGroup"):
+            result["operator"] = "H=3"
         if app.get("published"):
             result["access_claim"] = "external_" + app["id"]
         return result

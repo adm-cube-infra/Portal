@@ -42,12 +42,14 @@ class Instances(unittest.TestCase):
             "register", title=name, origin=origin, kind=kind, redirect=origin + "/login"
         )
 
-    def test_bmc_admin_only(self):
+    def test_bmc_operator_and_admin(self):
         a = self.change("register", kind="bmc", ip="192.0.2.50")
         key = a["id"]
         self.assertEqual(a["origin"], "https://192.0.2.50")
-        self.assertEqual(e.BY_ID[key]["fields"][key], "管理员")
-        self.assertNotIn(key+"_admin", e.KEYS)
+        self.assertEqual(e.BY_ID[key]["fields"][key], "操作员")
+        self.assertEqual(e.BY_ID[key]["fields"][key+"_admin"], "管理员")
+        self.assertIn(key+"_admin", e.PROTECTED)
+        self.assertNotIn(a["adminGroup"], e.LOCAL_GROUPS)
         self.assertIn(key, e.PROTECTED)
         self.assertNotIn(a["group"], e.LOCAL_GROUPS)
         self.assertNotIn("callback", a)
@@ -61,6 +63,32 @@ class Instances(unittest.TestCase):
         self.assertFalse(e.evaluate(self.cfg,dict(self.person,is_active=False))[key]["value"])
         self.cfg["users"]["test"]["rules"][key]=False
         self.assertFalse(e.evaluate(self.cfg,self.person)[key]["value"])
+
+    def test_bmc_inheritance_and_isolation(self):
+        from itertools import product
+        a, b = [self.change("register", kind="bmc", ip=f"192.0.2.{i}",
+                            publicOrigin=f"https://bmc{i}.example.org") for i in (1, 2)]
+        for app in a, b:
+            self.change("enable", instance=app["instance"])
+        op, admin, wan = a["id"], a["id"]+"_admin", "external_"+a["id"]
+        self.cfg["roles"]["inherited"] = dict(name="parent", rules={}, roles=[])
+        self.cfg["roles"]["child"] = dict(name="child", rules={b["id"]: True}, roles=["inherited"])
+        self.cfg["users"]["test"] = dict(roles=["child"], rules={})
+        for values in product((None, False, True), repeat=6):
+            for offset, entry in [(0, self.cfg["roles"]["inherited"]), (3, self.cfg["users"]["test"])]:
+                entry["rules"] = {k:v for k,v in zip((op,admin,wan),values[offset:]) if v is not None}
+            base, high, public = [values[i] if values[i+3] is None else values[i+3] for i in range(3)]
+            access = base is True or (base is None and high is True)
+            groups = e.memberships(e.evaluate(self.cfg,self.person))
+            self.assertEqual(a["group"] in groups, access)
+            self.assertEqual(a["adminGroup"] in groups, access and bool(high))
+            self.assertEqual(a["externalGroup"] in groups, access and bool(public))
+            self.assertIn(b["group"], groups)
+            self.assertNotIn(b["adminGroup"], groups)
+            self.assertNotIn(b["externalGroup"], groups)
+        self.change("disable", instance=a["instance"])
+        self.assertTrue({a["group"],a["adminGroup"],a["externalGroup"]}.isdisjoint(
+            e.memberships(e.evaluate(self.cfg,self.person))))
 
     def test_radius_client_addresses(self):
         for ip in ["", None, 1, "192.0.2.1/32","host","https://192.0.2.1","127.0.0.1",
@@ -111,7 +139,7 @@ class Instances(unittest.TestCase):
                 app = self.change("register", kind="bmc", ip=f"192.0.2.{i}",
                                   publicOrigin=f"https://bmc{i}.example.org")
                 self.change("enable", instance=app["instance"])
-                expected.update((app["group"], app["externalGroup"]))
+                expected.update((app["group"], app["adminGroup"], app["externalGroup"]))
                 for user in (owner, self.person):
                     self.assertTrue(expected <= e.memberships(e.evaluate(self.cfg, user)))
                     disabled = dict(user, is_active=False)
@@ -135,6 +163,7 @@ class Instances(unittest.TestCase):
             (Path(d)/"site").write_text('{"server":"198.51.100.1","port":1812}')
             c = modules.credentials(a)
             self.assertRegex(c["secret"],"^[A-Z2-7]{24}$")
+            self.assertEqual((c["operator"], c["administrator"]), ("H=3","H=4"))
             self.assertEqual(c["access_claim"],"external_"+a["id"])
             self.assertNotIn(c["secret"],json.dumps(self.cfg))
             changed=self.change("rename",instance=a["instance"],title="new")

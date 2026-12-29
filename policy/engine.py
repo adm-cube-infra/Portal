@@ -147,7 +147,9 @@ def build_catalog(instances):
             access, admin = name, name + "_admin"
             labels = ["普通用户", "管理员"] if name == "iam" else ["访问", "管理"]
             if app.get("radiusIp"):
-                labels = ["管理员"]
+                labels = ["操作员", "管理员"] if app.get("adminGroup") else ["管理员"]
+                if app.get("adminGroup"):
+                    app["hint"] = "管理员包含操作员权限。拒绝操作员将禁止登录。KVM 和虚拟介质由设备统一控制。"
             if app.get("reserved"):
                 labels = ["预留管理资格"]
         keys = [access]
@@ -289,6 +291,7 @@ def build_catalog(instances):
         if a.get("instance") and "host" not in a
         for k in a["fields"]
         if (k != a["id"] or not (a.get("callback") or a.get("radiusIp")))
+        and not (a.get("radiusIp") and k == a["id"] + "_admin")
         and not (a.get("externalGroup") and k == a["external"])
     )
     return {k: v for k, v in locals().items() if k.isupper()}
@@ -445,6 +448,16 @@ def evaluate(config, user):
         for k in implied:
             if k != key and k not in config["force"]:
                 result[k].update(value=True, source=ACCESS[key])
+
+    # A BMC administrator can log in without a second grant. An explicit
+    # denial of the base permission still blocks all access to the device.
+    for key, app in WEB.items():
+        if not app.get("radiusIp") or not app.get("adminGroup"):
+            continue
+        if (result[key + "_admin"]["value"] and not result[key]["value"]
+                and key not in config["force"] and key not in person.get("rules", {})
+                and not votes[key][False]):
+            result[key].update(value=True, source=ACCESS[key + "_admin"])
 
     if not user.get("provisioned") and (
         not user.get("email") or user["uuid"] not in config["approved"]

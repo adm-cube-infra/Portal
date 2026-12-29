@@ -53,6 +53,8 @@ for name, key in targets.items():
 cfg_policy = engine.read()
 for instance in cfg_policy.get("modules", []):
     names = ([instance["group"]] if instance.get("callback") or instance.get("radiusIp") else []) + (
+        [instance["adminGroup"]] if instance.get("radiusIp") and instance.get("adminGroup") else []
+    ) + (
         [instance["externalGroup"]] if instance.get("published") else []
     )
     for name in names:

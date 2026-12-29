@@ -1270,7 +1270,8 @@ $("#node-cards").onclick=e=>{
     const item=catalog.items.find(x=>x.instance===instance);
     $("#radius-device").textContent=item.title+" · "+result.ip;
     const rows=[["实例 UUID",result.instance],["认证方式","RADIUS"],["服务器地址",result.server],["UDP 端口",String(result.port)],
-      ["管理员",result.administrator+" · 保留默认角色映射"],["KVM / VMedia","均启用"]];
+      ...(result.operator?[["操作员",result.operator]]:[]),
+      ["管理员",result.administrator],["KVM / VMedia","所有 RADIUS 用户共用设备开关"]];
     if(result.access_claim) rows.push(["Access 声明",result.access_claim]);
     $("#radius-fields").innerHTML=rows.map(([k,v])=>"<dt>"+esc(k)+"</dt><dd>"+esc(v)+"</dd>").join("");
     key.value=result.secret;

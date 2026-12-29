@@ -109,7 +109,12 @@ def perform(data):
         if app.get("radiusIp"):
             if not client.startswith("bmc") or app.get("callback"):
                 raise PermissionError()
-            return cube_bmc(app, scoped_group(app["group"]), data["secret"], data["outpost"])
+            admin_group = None
+            if app.get("adminGroup"):
+                if app["adminGroup"] != app["group"] + "-admins":
+                    raise PermissionError()
+                admin_group = scoped_group(app["adminGroup"])
+            return cube_bmc(app, scoped_group(app["group"]), data["secret"], data["outpost"], admin_group)
         if not app.get("callback"):
             return {"ok": True}
         group = scoped_group(app["group"])

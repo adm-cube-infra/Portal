@@ -78,7 +78,7 @@ Portal 和 SSO 部署在管理节点上。初始化目录只包含管理节点�
 
 相关组件包括 [Usage](https://github.com/adm-cube-infra/Usage/tree/cube-main)、[SSO](https://github.com/adm-cube-infra/SSO)、[Compute](https://github.com/adm-cube-infra/Compute)。
 
-[Cube BMC](https://github.com/adm-cube-infra/BMC) 支持单独登记带外管理设备、生成 RADIUS 配置和按设备授予管理员权限。
+[Cube BMC](https://github.com/adm-cube-infra/BMC) 支持单独登记带外管理设备、生成 RADIUS 配置和按设备授予操作员或管理员权限。
 
 ### 内部证书管理
 
