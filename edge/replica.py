@@ -238,6 +238,9 @@ def serve():
     ingress = Path(os.environ["RUNTIME_DIRECTORY"]) / "snapshot.sock"
     ingress.unlink(missing_ok=True)
     with Unix(str(ingress), Receive) as server:
+        if group := os.environ.get("CUBE_NGINX_GROUP"):
+            import grp
+            os.chown(ingress, -1, grp.getgrnam(group).gr_gid)
         ingress.chmod(0o660)
         server.serve_forever()
 

@@ -47,9 +47,9 @@ StateDirectory=$unit
 StateDirectoryMode=0755
 LoadCredential=config:$dir/config
 RuntimeDirectory=$unit
-RuntimeDirectoryMode=0710
-ExecStartPre=+/usr/bin/chgrp www-data /run/$unit
-ExecStartPre=+/usr/bin/chmod 2710 /run/$unit
+RuntimeDirectoryMode=0711
+SupplementaryGroups=www-data
+Environment=CUBE_NGINX_GROUP=www-data
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
