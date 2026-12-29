@@ -1168,7 +1168,7 @@ function clearJoin(){
 }
 const nodeLabels={archiving:"归档中",new:"待接入",cancelled:"已取消",cancelling:"正在撤销接入",cancel_failed:"撤销待重试",publish:"正在开通外网",unpublish:"正在撤下外网",ticket:"等待安装",claimed:"已认证",prepared:"配置已生成",installing:"安装中",verifying:"等待采样与回执",ready:"待确认启用",active:"已启用",maintain:"进入维护中",maintenance:"维护中",disabled:"已停用",failed:"待恢复",detached:"已解除",detaching:"解除中",archived:"已归档",enable:"启用中",disable:"停用中",rotate:"等待轮换凭据",update:"等待更新组件"};
 const nodeOps={cancel:"取消本次接入",publish:"开通外网 SSH",unpublish:"撤下外网 SSH",ticket:"重新签发令牌",enable:"确认启用",maintain:"进入维护",disable:"停用",detach:"强制解除",archive:"永久归档",retry:"重试",rotate:"轮换通信与采集凭据",update:"更新组件"};
-let nodePoll,nodeBusy=false;
+let nodePoll,nodeBusy=false,nodeActionError="";
 async function nodes(data={op:"list"}) {
   if(nodeBusy)return;
   clearTimeout(nodePoll);
@@ -1197,7 +1197,7 @@ async function nodes(data={op:"list"}) {
       $("#nodes-register").reset();
     }
     if(out.revision){submitted(out);monitor();}
-    if(data.op!=="list")$("#node-error").textContent="";
+    if(data.op!=="list")nodeActionError="";
     const {items,events,occupant,joinOps,nextDns}=out.items?out:await readNodes();
     $("#node-dns-hint").hidden=!nextDns||!!occupant;
     $("#node-next-dns").textContent=nextDns||"";
@@ -1219,7 +1219,13 @@ async function nodes(data={op:"list"}) {
     filterInstances("node-cards");
     $("#node-events").innerHTML=events.map(x=>'<p>'+esc([x.stamp,x.node,x.actor,nodeLabels[x.phase],x.detail].join(' · '))+'</p>').join("");
     if(!items.some(x=>x.phase==="ticket"&&x.valid&&x.id===$("#join-code").dataset.node)){clearJoin()}
-  }catch(e){$("#nodes-register button").disabled=true;$("#node-cards").replaceChildren();$("#node-error").textContent=e.message}
+    $("#node-error").textContent=nodeActionError;
+  }catch(e){
+    if(data.op!=="list")nodeActionError=e.message;
+    $("#nodes-register button").disabled=true;
+    $("#node-cards").replaceChildren();
+    $("#node-error").textContent=e.message;
+  }
   finally{
     nodeBusy=false;
     $("#nodes-register").inert=$("#node-cards").inert=false;
@@ -1228,7 +1234,7 @@ async function nodes(data={op:"list"}) {
 }
 $("#nodes-open").onclick=()=>{$("#node-cards-query").value="";$("#nodes-dialog").showModal();nodes()};
 $("#nodes-close").onclick=()=>$("#nodes-dialog").close();
-$("#nodes-dialog").onclose=()=>{clearTimeout(nodePoll);clearJoin()};
+$("#nodes-dialog").onclose=()=>{clearTimeout(nodePoll);nodeActionError="";clearJoin()};
 $("#nodes-register").onsubmit=e=>{e.preventDefault();if(blocked||$("#nodes-register button").disabled)return;nodes({op:"register",...Object.fromEntries(new FormData(e.target))})};
 $("#node-cards").onclick=e=>{
   const {node:id,epoch,op}=e.target.dataset;
