@@ -61,7 +61,7 @@ def change(data, actor, people, config, allowed, commit):
         password = data["password"]
         if not e.valid_username(username):
             raise ValueError(
-                "用户名须为 3 至 31 位，小写字母开头，只能使用小写字母、数字、下划线和短横线。请避开系统保留前缀。"
+                "用户名须为 2 至 31 位，小写字母开头，只能使用小写字母、数字、下划线和短横线。请避开系统保留前缀。"
             )
         if len(name) > 64 or not name.isprintable():
             raise ValueError("请填写有效姓名。")

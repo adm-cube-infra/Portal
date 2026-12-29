@@ -840,7 +840,7 @@ function openAccount(action, key) {
   }
   if (create)
     fields.innerHTML =
-      '<label>用户名<input name="username" required minlength="3" maxlength="31" pattern="(?![Cc][Uu][Bb][Ee][_\\-]|[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Kk]-)[a-z][a-z0-9_\\-]{2,30}" placeholder="小写字母开头，仅用小写" title="3 至 31 位，小写字母开头，仅用小写，可含数字、短横线和下划线。保留 CUBE_、cube- 和 authentik- 前缀。" autocomplete="off"></label><label>名称（可选）<input name="name" maxlength="64" autocomplete="off"></label>';
+      '<label>用户名<input name="username" required minlength="2" maxlength="31" pattern="(?![Cc][Uu][Bb][Ee][_\\-]|[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Kk]-)[a-z][a-z0-9_\\-]{1,30}" placeholder="小写字母开头，仅用小写" title="2 至 31 位，小写字母开头，仅用小写，可含数字、短横线和下划线。保留 CUBE_、cube- 和 authentik- 前缀。" autocomplete="off"></label><label>名称（可选）<input name="name" maxlength="64" autocomplete="off"></label>';
   if(create || action==="email"){
     fields.insertAdjacentHTML("beforeend",'<label>Cube ID 邮箱<input type="email" name="email" required maxlength="254" autocomplete="off"></label><button type="button" id="send-email">发送验证码</button><label>邮箱验证码<input required name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code"></label>');
     const send=$("#send-email");

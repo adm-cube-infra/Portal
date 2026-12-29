@@ -62,11 +62,41 @@ def publish(policy, users, nodes, gids, run):
     return proofs
 
 
+def home_ok(home, uid):
+    """Check local mounts before adopting an existing home or starting a session."""
+    from pathlib import Path
+    import re
+
+    path = Path(home)
+    if not re.fullmatch(r"/[A-Za-z0-9._/-]+", home) or str(path) != home:
+        return False
+    try:
+        if path.resolve(strict=True) != path or not path.is_dir():
+            return False
+        info = path.stat()
+        if info.st_uid != int(uid) or not info.st_mode & 0o100:
+            return False
+        # A missing data mount must not turn its underlying directory into HOME.
+        mounted = {line.split()[4] for line in Path("/proc/self/mountinfo").read_text().splitlines()}
+        for line in Path("/etc/fstab").read_text().splitlines():
+            item = line.partition("#")[0].split()
+            if len(item) < 3 or not item[1].startswith("/") or item[2] == "swap":
+                continue
+            mount = Path(item[1])
+            if mount == path or mount in path.parents:
+                if str(mount) not in mounted:
+                    return False
+        return True
+    except (OSError, RuntimeError):
+        return False
+
+
 def verify_overrides(root, instance, overrides, users):
     """Only consume mappings belonging to this node. Leave unrelated entries alone."""
     expected = {}
     managed = set()
     bound = set()
+    empty_shell = set()
     for path in root.glob("*.json"):
         r = json.loads(path.read_text())
         if r.get("instance") != instance:
@@ -77,9 +107,11 @@ def verify_overrides(root, instance, overrides, users):
             if name in bound:
                 raise ValueError("duplicate bound Cube ID")
             bound.add(name)
-            expected[name] = (r["uid"], r["gid"], r["home"])
+            if r.get("shell") == "":
+                empty_shell.add(name)
+            expected[name] = (r["uid"], r["gid"], r["home"], r.get("shell", ""))
         elif name == r["local"] and name not in expected:
-            expected[name] = (*r["base"], "/home/cube-" + name + "-" + r["base"][0])
+            expected[name] = (*r["base"], "/home/cube-" + name + "-" + r["base"][0], "")
     pending = root / "undo"
     changing = None
     if pending.exists():
@@ -87,6 +119,10 @@ def verify_overrides(root, instance, overrides, users):
         if journal.get("instance") != instance:
             raise ValueError("wrong binding transaction UUID")
         changing = journal["name"]
+        if not journal.get("rolling_back"):
+            empty_shell.discard(changing)
+            if journal.get("op") == "bind" and journal.get("shell") == "":
+                empty_shell.add(changing)
     legacy = root / "legacy-overrides"
     if legacy.exists():
         saved = json.loads(legacy.read_text())
@@ -94,7 +130,7 @@ def verify_overrides(root, instance, overrides, users):
             raise ValueError("wrong adopted mapping UUID")
         for name, row in saved["overrides"].items():
             if name not in managed:
-                expected[name] = (row[2], row[3], row[5])
+                expected[name] = (row[2], row[3], row[5], row[6])
     for name in users:
         if name == changing:
             continue
@@ -103,5 +139,6 @@ def verify_overrides(root, instance, overrides, users):
                 raise ValueError("missing Cube ID override")
             continue
         fields = overrides[name]
-        if expected.get(name) != (fields[2], fields[3], fields[5]):
+        if expected.get(name) != (fields[2], fields[3], fields[5], fields[6]):
             raise ValueError("unverified Cube ID override")
+    return empty_shell

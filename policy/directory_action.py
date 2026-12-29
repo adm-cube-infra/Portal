@@ -341,7 +341,7 @@ def perform(data):
             session.delete()
     elif op == "create":
         if (
-            not re.fullmatch(r"[a-z][a-z0-9_-]{2,30}", name)
+            not re.fullmatch(r"[a-z][a-z0-9_-]{1,30}", name)
             or name.casefold().startswith(("cube_", "cube-", "authentik-"))
             or not 12 <= len(data["password"]) <= 128
         ):

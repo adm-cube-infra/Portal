@@ -79,7 +79,7 @@ systemctl is-active cube-inbox.service
 
 ## 2. 在用节点与数据库
 
-创建第一位用户前，在每台已有节点用 `cut -d: -f1,3 /etc/passwd /etc/group` 导出本地名称、UID 和 GID，分别复制到 M 的 `/root/lab/inventory/c1`、`c2` 等文件。先用 `install -d -m700 /root/lab/inventory` 创建目录。确认没有同名系统组与 21030 等预留 ID 冲突。新节点加入时也要更新清单并重建 `/etc/cube-policy/reserved.json`。
+创建第一位用户前，在每台已有节点用 `cut -d: -f1,3 /etc/passwd /etc/group` 导出本地名称、UID 和 GID，按节点核对后，仅把永久保留的名称写入清单，分别复制到 M 的 `/root/lab/inventory/c1`、`c2` 等文件。先用 `install -d -m700 /root/lab/inventory` 创建目录。确认没有同名系统组与 21030 等预留 ID 冲突。新节点加入时也要更新清单并重建 `/etc/cube-policy/reserved.json`。
 
 ```bash
 set -euo pipefail
@@ -91,7 +91,9 @@ docker inspect "$(docker compose -p auth ps -q server)" >/dev/null
 install -m600 cube-portal/credentials/smtp guard/smtp
 mkdir -p inventory
 cut -d: -f1,3 /etc/passwd /etc/group >inventory/m
-# 将其他机器导出的两列清单放在 inventory/ 下之后继续
+# 计算节点的系统账号、应急账号和保留组照原样登记。
+# 对已核实、拟同名关联的成员及独立同名主组，将两列中的名称换成 -，保留编号。
+# 任一节点仍将该名称列为保留名，都会阻止同名建号。M 的清单不要改。
 python3 - <<'PY'
 from pathlib import Path
 import json
@@ -392,7 +394,7 @@ journalctl -u cube-policy -u cube-enroll -u cube-roles --no-pager -n 30
 - 业务机检查 `cube-edge-<站点标识>` 服务和相应 Usage 容器内 `/run/cube-report/status.json`。文件中的节点键应为 `c1`、`c2` 等别名。空来源实例可正常接收报告且不显示节点。
 - 报告缺失、过期或与当前策略版本、投影批次不符时，台账会提示暂时无法获取状态。不要据此重授权限。检查管理机的 `journalctl -u cube-push -u cube-delivery` 和接收端日志，避免公开完整快照中的成员和会话数据。
 
-浏览器打开 `https://portal<后缀>.<内网域名>/admin/`，用 akadmin 登录。首次只应看到管理节点和 IAM。创建普通账号前，先在 M 检查用户名。人员用户名为 3 至 31 位，小写英文字母开头，字母仅限小写，可含数字、短横线和下划线。保留 CUBE_、cube-、authentik- 前缀，不区分大小写。第 2 节收集的本地用户名和组名均已保留，即使计算节点还没有接入，创建同名 Cube ID 也会提示“该账号已被系统保留”。用户名和邮箱分别填写，无需与现有 Linux 登录名一致。不要删除保留项或改动原账号。
+浏览器打开 `https://portal<后缀>.<内网域名>/admin/`，用 akadmin 登录。首次只应看到管理节点和 IAM。创建普通账号前，先在 M 检查用户名。人员用户名为 2 至 31 位，小写英文字母开头，字母仅限小写，可含数字、短横线和下划线。保留 CUBE_、cube-、authentik- 前缀，不区分大小写。第 2 节保留清单中明确列出的账号名和组名均已保留，即使计算节点还没有接入，创建同名 Cube ID 也会提示“该账号已被系统保留”。用户名和邮箱分别填写，无需与现有 Linux 登录名一致。不要删除保留项或改动原账号。
 
 使用隔离收件箱验收时，在 M 的同一个 root 终端执行以下两步。正式环境请使用未被占用的用户名和成员实际可收信的邮箱。
 
@@ -692,7 +694,7 @@ web_trust:
 
 ## 账号、密钥和地址维护
 
-新建成员用户名完整匹配 `[a-z][a-z0-9_-]{2,30}`，保留 cube_、cube-、authentik- 前缀。服务账号和普通账号分开。首装完成后建议再授予一名可信成员超级管理员，在另一个浏览器核对授权管理、身份源和独立登录。禁止通过直接授权、角色、继承和全局规则撤销自己的超级管理员身份。另一名超级管理员可以停用和重新启用初始账号，不能将其归档。停用会中止其会话。授权保存前核对最终生效预览的人员、应用、原值和新值。进程与连接数来自最近 20 秒的计算节点采样，未知不能按零处理。
+新建成员用户名完整匹配 `[a-z][a-z0-9_-]{1,30}`，保留 cube_、cube-、authentik- 前缀。服务账号和普通账号分开。首装完成后建议再授予一名可信成员超级管理员，在另一个浏览器核对授权管理、身份源和独立登录。禁止通过直接授权、角色、继承和全局规则撤销自己的超级管理员身份。另一名超级管理员可以停用和重新启用初始账号，不能将其归档。停用会中止其会话。授权保存前核对最终生效预览的人员、应用、原值和新值。进程与连接数来自最近 20 秒的计算节点采样，未知不能按零处理。
 
 ### 参考部署的凭据轮换
 

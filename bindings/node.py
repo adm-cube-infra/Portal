@@ -42,17 +42,17 @@ def busy(uid):
 
 
 def obstacles(a):
-    name, _, uid, gid, _, home, shell = a
+    from nodeproof import home_ok
+
+    name, _, uid, gid, _, home, _ = a
     issues = []
-    if shell not in ("/bin/bash", "/bin/sh", "/bin/zsh"):
-        issues.append("登录 Shell 不受支持")
-    if (
-        home != "/home/" + name
-        or not Path(home).is_dir()
-        or Path(home).is_symlink()
-        or Path(home).stat().st_uid != int(uid)
+    if not home_ok(home, uid):
+        issues.append("主目录路径、挂载、所有权或访问权限异常")
+    elif any(
+        record[0] != name and record[5] == home
+        for record in (line.split(":") for line in Path("/etc/passwd").read_text().splitlines())
     ):
-        issues.append("主目录不符合 /home/用户名 或所有权有冲突")
+        issues.append("其他本地账号正在共用该主目录")
     for path, msg in (
         ("/var/spool/cron/crontabs/", "存在个人 crontab"),
         ("/var/lib/systemd/linger/", "已启用 linger"),
@@ -170,6 +170,9 @@ def rollback():
         raise RuntimeError("unexpected uid")
     if j["op"] == "bind":
         set_mapping(name, j["mapping"])
+        # Drop the tentative NSS UID and login before usermod restores files.
+        write_json(journal, dict(j, rolling_back=True))
+        refresh_identity()
     if previous and not actual:
         raise RuntimeError("missing account")
     if actual and not previous:
@@ -198,7 +201,7 @@ def rollback():
     if j["op"] != "bind":
         set_mapping(name, j["mapping"])
     refresh_identity()
-    if passwd("sss", name)[2:6] != j["target"][2:6]:
+    if passwd("sss", name)[2:] != j["target"][2:]:
         raise RuntimeError("directory verification")
     file = root / (uid + ".json")
     if j["record"] is None:
@@ -229,11 +232,15 @@ def apply(r, op, source, held, login, spare, password):
                 r["local"],
             )
         call("usermod", "-u", spare, held)
-        override(name, uid, gid, r["home"])
+        if source == "free" and name == r["local"]:
+            # sss_override resolves through NSS after the local login is parked.
+            refresh_identity()
+        override(name, uid, gid, r["home"], r["shell"])
         refresh_identity()
         if (
             call("id", "-u", name).stdout.strip() != uid
             or call("getent", "passwd", uid).stdout.split(":")[0] != name
+            or passwd("db", name)[5:] != [r["home"], r["shell"]]
         ):
             raise RuntimeError()
         if passwd("files", held)[2] != spare or shadow(held)[1] != "!":
@@ -297,17 +304,23 @@ def apply(r, op, source, held, login, spare, password):
     return login
 
 
-def override(name, uid, gid, home):
-    call("sss_override", "user-add", name + "@cube", "-u", uid, "-g", gid, "-h", home)
+def override(name, uid, gid, home, shell=""):
+    args = ["sss_override", "user-add", name + "@cube", "-u", uid, "-g", gid, "-h", home]
+    if shell:
+        args.extend(["-s", shell])
+    call(*args)
     call("sss_cache", "-u", name)
     def visible():
         found = passwd("sss", name)
-        return found and found[2:4] == [uid, gid] and found[5] == home
+        return (
+            found and found[2:4] == [uid, gid] and found[5] == home
+            and (not shell or found[6] == shell)
+        )
 
     if not visible():
         # On a fresh host SSSD may not load the local view until its first restart.
         stored = overrides().get(name)
-        if not stored or stored[2:4] != [uid, gid] or stored[5] != home:
+        if not stored or stored[2:4] != [uid, gid] or stored[5:7] != [home, shell]:
             raise RuntimeError("SSSD mapping not stored")
         call("systemctl", "restart", "sssd.service")
         if not visible():
@@ -327,7 +340,7 @@ def run(d):
         return dict(ready=True)
     name = d["name"]
     if (
-        not re.fullmatch(r"[a-z][a-z0-9_-]{2,30}", name)
+        not re.fullmatch(r"[a-z][a-z0-9_-]{1,30}", name)
         or name.casefold().startswith(("cube_", "cube-", "authentik-"))
         or name in protected
         or re.fullmatch(r"(?:usage|cube-watch)[0-9]+", name)
@@ -342,7 +355,7 @@ def run(d):
         )
     }
     sys.path.insert(0, "/usr/local/lib/cube-node")
-    from nodeproof import verify_overrides
+    from nodeproof import home_ok, verify_overrides
     verify_overrides(root, d["instance"], existing, [name])
     reserved = {v[2] for v in existing.values()}
     rows = []
@@ -356,7 +369,6 @@ def run(d):
             and 1000 < int(a[2]) < 60000
             and 1000 <= int(a[3]) < 60000
             and a[2] not in reserved
-            and a[6] in ("/bin/bash", "/bin/sh", "/bin/zsh")
         ):
             rows.append(
                 dict(id=a[2], label=a[0] + " · UID " + a[2], state="free", login=a[0])
@@ -497,16 +509,13 @@ def run(d):
     r["instance"] = d["instance"]
     r["subject"] = d["uid"]
     login = local if name != local else "local" + uid
-    if source != "free" and (
-        Path(r["home"]).is_symlink()
-        or not Path(r["home"]).is_dir()
-        or Path(r["home"]).stat().st_uid != int(uid)
-    ):
+    if source != "free" and not home_ok(r["home"], uid):
         issues.append("原主目录或所有者发生变化")
     if source == "bound" and (
         not legacy
         or target[2:4] != [uid, r["gid"]]
         or target[5] != r["home"]
+        or (r["shell"] and target[6] != r["shell"])
         or passwd("files", uid)
     ):
         issues.append("当前目录映射与迁移记录不一致")
@@ -550,6 +559,7 @@ def run(d):
     dest = [uid, r["gid"]] if op == "bind" else r["base"]
     plan = [
         f"Cube ID {name} · UID/GID {'/'.join(target[2:4])} → {'/'.join(dest)}",
+        f"登录 Shell {r['shell']} · 原样保留",
         f"原目录 {r['home']} · 保留 UID/GID {uid}/{r['gid']}，不搬移文件",
     ]
     if op == "bind":
@@ -585,6 +595,7 @@ def run(d):
         created=login if op == "restore" else held,
         shadow=shadow(account[0]) if account else None,
         mapping=legacy,
+        shell=r["shell"],
         target=target,
         names=list(names),
         numbers=[uid, spare, account[2] if account else None],

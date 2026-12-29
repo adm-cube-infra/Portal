@@ -361,7 +361,7 @@ def valid_username(name):
     return (
         isinstance(name, str)
         and not name.casefold().startswith(("cube_", "cube-", "authentik-"))
-        and re.fullmatch(r"[a-z][a-z0-9_-]{2,30}", name) is not None
+        and re.fullmatch(r"[a-z][a-z0-9_-]{1,30}", name) is not None
     )
 
 
