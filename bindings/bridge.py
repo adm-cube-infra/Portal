@@ -37,7 +37,7 @@ def adapter(d):
         url = urlsplit(site["origin"])
         if url.scheme != "https" or not url.hostname:
             raise ValueError("无效应用地址")
-        conn = HTTPSConnection(url.hostname, url.port, timeout=15)
+        conn = HTTPSConnection(url.hostname, url.port, timeout=15, source_address=("0.0.0.0", 0))
         try:
             conn.request(
                 "POST", "/internal/cube-bindings",
@@ -56,7 +56,7 @@ def adapter(d):
         host = catalog.compute_host(catalog.COMPUTE[app])
         return run(
             [
-                "ssh",
+                "ssh", "-4",
                 "-F",
                 "/dev/null",
                 "-o",

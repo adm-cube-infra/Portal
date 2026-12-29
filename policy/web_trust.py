@@ -63,7 +63,7 @@ def invoke(target, req, timeout):
             known.flush()
             path = known.name
         return subprocess.run([
-            "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
+            "ssh", "-4", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
             "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile="+path,
             "-p", str(port), "-i", "/etc/cube-links/toolkit-web" if pins else "/etc/cube-links/web", "root@" + host, "cube-web-trust",

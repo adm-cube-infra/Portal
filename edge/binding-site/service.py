@@ -2,6 +2,7 @@
 import hmac
 import json
 import re
+import signal
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from uuid import UUID
@@ -106,4 +107,16 @@ if __name__ == "__main__":
     server.auth = ("Bearer " + key).encode()
     server.instance = Instance()
     server.adapter = Adapter(server.instance)
-    server.serve_forever()
+    # A PID 1 Python process otherwise ignores SIGTERM. Finish the current
+    # binding transaction before exiting, without calling shutdown() in-thread.
+    stopping = False
+
+    def request_stop(signum, frame):
+        global stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, request_stop)
+    server.timeout = 0.25
+    with server:
+        while not stopping:
+            server.handle_request()

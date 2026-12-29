@@ -25,6 +25,12 @@ done
 sed -i -e '/^passwd:/c passwd: files systemd db' -e '/^group:/c group: files [SUCCESS=merge] db systemd' -e '/^shadow:/c shadow: files systemd' /etc/nsswitch.conf
 systemctl restart sssd
 sshd -t
+# Keep the host's direct listener policy. Never add wildcard binds over a restricted site.
+if [[ -r /proc/sys/net/ipv6/conf/all/disable_ipv6 && $(cat /proc/sys/net/ipv6/conf/all/disable_ipv6) = 0 ]]; then
+    if ! sshd -T | grep -E '^listenaddress \[' >/dev/null; then
+        echo '直连 SSH 未监听 IPv6。请核对原有 AddressFamily、ListenAddress 和防火墙。' >&2
+    fi
+fi
 visudo -c >/dev/null
 getent passwd root |grep -q '^root:'
 recovery=user

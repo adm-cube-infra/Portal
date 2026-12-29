@@ -186,8 +186,7 @@ def generate(cfg):
     network = ipaddress.IPv4Network(p["enrollment_network"])
     check(
         network.num_addresses >= 4
-        and p["tunnel_port"] >= 1024
-        and p["edge_port"] >= 1024,
+        and p["tunnel_port"] >= 1024,
         "network and ports",
     )
     check(len(set(ports.values())) == len(ports), "duplicate application port")
@@ -239,8 +238,6 @@ def generate(cfg):
         'PORTAL_CLIENT = "portal"': 'PORTAL_CLIENT = '+json.dumps(p["client_id"]),
     })
     edit("policy/jwks.py", {"9000": ports["iam"]})
-    edit("policy/modules.py", {"9444": p["edge_port"]})
-    edit("edge/module.nginx", {"9444": p["edge_port"]})
     edit(
         "bindings/bridge.py",
         {'"root@" + host': f'"-p", "{p["ssh_port"]}", "root@" + host'},

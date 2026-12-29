@@ -86,7 +86,7 @@ def send(host, op, key="", identity=LINK):
     from cert_rotate import SSH_PORT, run
 
     result = run(
-        "ssh",
+        "ssh", "-4",
         "-F",
         "/dev/null",
         "-o",

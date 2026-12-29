@@ -1,10 +1,10 @@
 #!/bin/bash
-# Usage: install-receiver RECEIVER_JSON TLS_CHAIN TLS_KEY
+# Usage: install-receiver RECEIVER_JSON
 set -euo pipefail
 umask 077
-test "$#" -eq 3
+test "$#" -eq 1
 site=$(python3 - "$@" <<'PY'
-import json,sys,ssl,re
+import json,sys,re
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -13,15 +13,14 @@ access=json.loads(Path(sys.argv[1]).with_name("access.json").read_bytes())
 if (cfg.get("instance") != access["instance"] or str(UUID(cfg["instance"])) != cfg["instance"]
         or not UUID(cfg["instance"]).int or cfg["site"] != access["client_id"]):
     raise ValueError("instance UUID or client mismatch")
-if "targets" in cfg or len(cfg["push"])<40 or not cfg["clients"] or not cfg["site"] or not cfg["bind"] or not 1024<=cfg["port"]<=65535:
+if "targets" in cfg or len(cfg["push"])<40 or not cfg["clients"] or not cfg["site"] or not cfg["bind"]:
     raise ValueError("invalid receiver")
 if not re.fullmatch(r"(?:ai|overleaf|usage)[0-9a-f]{20}",cfg["site"]):
     raise ValueError("invalid instance")
 if cfg["bind"]!="127.0.0.1" or len(cfg["clients"])!=1 or set(cfg["clients"])!={cfg["site"][:-20]}:
-    raise ValueError("use a dedicated loopback listener and a single service")
+    raise ValueError("invalid local service")
 if urlsplit(cfg["logout"]).scheme!="https":
     raise ValueError("HTTPS logout required")
-ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(*sys.argv[2:])
 print(cfg["site"])
 PY
 )
@@ -35,8 +34,6 @@ if [[ $site == usage* ]]; then install -m644 "$(dirname "$0")/mysql_tls.py" /usr
 realpath "$(dirname "$1")" >"$dir/app-path"
 if [[ $site == overleaf* ]];then echo "${CUBE_STATUS_PATH:-/etc/nginx/ov-status.inc}" >"$dir/status-path";fi
 install -m600 "$1" "$dir/config"
-install -m600 "$2" "$dir/cert"
-install -m600 "$3" "$dir/key"
 install -m644 "$(dirname "$0")/replica.py" "/usr/local/lib/$unit.py"
 getent passwd "$user" >/dev/null || useradd -r -M -s /usr/sbin/nologin "$user"
 cat >"/etc/systemd/system/$unit.service" <<UNIT
@@ -49,8 +46,10 @@ User=$user
 StateDirectory=$unit
 StateDirectoryMode=0755
 LoadCredential=config:$dir/config
-LoadCredential=cert:$dir/cert
-LoadCredential=key:$dir/key
+RuntimeDirectory=$unit
+RuntimeDirectoryMode=0710
+ExecStartPre=+/usr/bin/chgrp www-data /run/$unit
+ExecStartPre=+/usr/bin/chmod 2710 /run/$unit
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes

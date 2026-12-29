@@ -128,7 +128,7 @@
     <p role="status" id="node-occupant"></p>
     <div id="join-code" hidden><button id="join-config" type="button">下载 config.yaml</button>
       <p>将配置保存到该节点专属 Toolkit 目录，以 root 执行 bin/up。也可以使用下方手动命令。</p>
-      <div id="join-instance"></div><pre>python3 -c 'import urllib.request as u;u.urlretrieve("https://portal-test.internal.example.org/join/install.py","/root/cube-join.py")' &amp;&amp; python3 /root/cube-join.py --enroll --instance <span id="join-uid"></span></pre>
+      <div id="join-instance"></div><pre>python3 -c 'import http.client as h;c=h.HTTPSConnection("portal-test.internal.example.org",source_address=("0.0.0.0",0),timeout=30);c.request("GET","/join/install.py");r=c.getresponse();r.status==200 or exit(1);open("/root/cube-join.py","wb").write(r.read())' &amp;&amp; python3 /root/cube-join.py --enroll --instance <span id="join-uid"></span></pre>
       <label>一次性令牌 · 20 分钟有效<input readonly id="join-token"></label></div>
     <p role="status" id="node-error"></p><label class="uuid-filter">查找节点<input id="node-cards-query" type="search" placeholder="输入完整 UUID" spellcheck="false"></label>
     <p id="node-cards-empty" hidden>未找到匹配的节点</p><div id="node-cards"></div><details><summary>接入记录</summary><div id="node-events"></div></details>

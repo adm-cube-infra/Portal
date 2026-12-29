@@ -14,7 +14,7 @@ def rpc(p, r, op, **kw):
         f.write(address + " " + r["public_keys"]["host"] + "\n")
         f.flush()
         args = [
-            "ssh",
+            "ssh", "-4",
             "-F",
             "/dev/null",
             "-o",

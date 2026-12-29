@@ -29,6 +29,7 @@ def post(url, token, data, headers=None, ca=None):
         u.hostname,
         u.port,
         timeout=4,
+        source_address=("0.0.0.0", 0),
         context=ssl.create_default_context(cafile=ca or os.getenv("CUBE_WEB_TRUST") or cfg.get("ca")),
     )
     try:
@@ -233,16 +234,12 @@ def serve():
         listener = Unix(str(sock), Local)
         sock.chmod(0o666)
         threading.Thread(target=listener.serve_forever, daemon=True).start()
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(cred / "cert", cred / "key")
-
-    class Ingress(http.server.ThreadingHTTPServer):
-        def finish_request(self, sock, addr):
-            sock.settimeout(6)
-            with tls.wrap_socket(sock, server_side=True) as secure:
-                super().finish_request(secure, addr)
-
-    Ingress((cfg["bind"], cfg["port"]), Receive).serve_forever()
+    # Never expose the write endpoint in the directory mounted by clients.
+    ingress = Path(os.environ["RUNTIME_DIRECTORY"]) / "snapshot.sock"
+    ingress.unlink(missing_ok=True)
+    with Unix(str(ingress), Receive) as server:
+        ingress.chmod(0o660)
+        server.serve_forever()
 
 
 def publish(target):

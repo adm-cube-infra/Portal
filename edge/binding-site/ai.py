@@ -1,14 +1,27 @@
 """Site-local SQL adapter for the Cube AI single-server profile (no auth cache)."""
+import os
 import secrets
+from pathlib import Path
 import time
 import sqlalchemy as sa
 from service import select
 
 
+def database_url():
+    # Explicit selection: a missing or invalid secret never falls back to SQLite.
+    path = os.environ.get("CUBE_AI_SQL_URL_FILE")
+    if path is None:
+        return "sqlite:///file:/data/one-api.db?mode=rw&uri=true"
+    url = sa.engine.make_url(Path(path).read_text().strip())
+    if url.drivername != "mysql+pymysql" or not all((url.host, url.username, url.password, url.database)):
+        raise ValueError("invalid Cube AI MySQL connection")
+    return url
+
+
 class Adapter:
-    def __init__(self, instance, url="sqlite:///file:/data/one-api.db?mode=rw&uri=true"):
+    def __init__(self, instance, url=None):
         self.instance = instance
-        self.engine = sa.create_engine(url, hide_parameters=True)
+        self.engine = sa.create_engine(url or database_url(), hide_parameters=True, pool_pre_ping=True)
         metadata = sa.MetaData()
         self.receipts = sa.Table("cube_binding_receipt", metadata,
                                  sa.Column("tx", sa.String(32), primary_key=True),

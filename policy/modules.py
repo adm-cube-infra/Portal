@@ -235,7 +235,6 @@ def credentials(app):
             site=app["id"],
             instance=app["instance"],
             bind="127.0.0.1",
-            port=9444,
             logout="https://" + (MANAGEMENT_HOST or f"management{suffix}.{internal or 'internal.example.org'}") + "/edge-end",
             push=secret(app, "push"),
             clients={app["kind"]: secret(app, "slo")},
@@ -310,7 +309,7 @@ def preflight(app):
 
     target = urlsplit(app["receiver"])
     nonce = secrets.token_hex(32)
-    conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=4)
+    conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=4, source_address=("0.0.0.0", 0))
     try:
         conn.request("GET", target.path, headers={"X-Cube-Probe": nonce})
         response = conn.getresponse()
@@ -331,7 +330,7 @@ def preflight(app):
 
     if app["kind"] in ("usage", "ai", "overleaf"):
         target = urlsplit(app["origin"])
-        conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=5)
+        conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=5, source_address=("0.0.0.0", 0))
         try:
             identity = dict(client=app["id"])
             if app["kind"] in ("ai", "overleaf"):

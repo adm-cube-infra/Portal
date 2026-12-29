@@ -666,7 +666,7 @@ bash edge/install-web
 默认 `web_trust: []` 适用于同机。独立 Web 主机可承载多个实例，无须登记为 Compute。先按对应组件文档部署服务及本地授权接收端，确保 Web 主机能解析和访问 ID 域名、M 的内部 HTTPS 以及实际需要的回调路径。反代只放行必要的来源和路径。业务数据库、域名与代理配置由各服务自行管理。
 
 1. 在 M 执行 `test -s /etc/cube-links/web || ssh-keygen -q -t ed25519 -N "" -f /etc/cube-links/web`。Web 主机控制台核对 SSH 主机公钥，在 M 的 /etc/cube-links/web-hosts 写入已核实的 known_hosts 条目，条目使用与 host 完全一致的域名或 IP，非默认端口使用 [host]:端口。仅将 web.pub 和 /root/lab/ca.crt 公共部分安全复制到 Web 主机。
-2. 在异机部署最新版 edge 目录，使用原 receiver.json 和站点证书运行 install-receiver。以 root 在该机执行 `bash edge/install-web-trust "$SITE" "$CONTAINER" ca.crt web.pub "$ID"`。SITE 为门户分配的实例 ID，CONTAINER 为该实例唯一的业务容器名，ID 为认证域名（不带协议）。该机需有 Debian ca-certificates、Python 3、python3-yaml、python3-cryptography、OpenSSH、Docker 和 systemd。安装器添加受限的 SSH 命令，保留原有维护通道。
+2. 在异机部署最新版 edge 目录，仅用原 receiver.json 运行 install-receiver，更新 Nginx 的 module 配置并重载。策略接收端只监听每实例专用的 Unix Socket。以 root 在该机执行 `bash edge/install-web-trust "$SITE" "$CONTAINER" ca.crt web.pub "$ID"`。SITE 为门户分配的实例 ID，CONTAINER 为该实例唯一的业务容器名，ID 为认证域名（不带协议）。该机需有 Debian ca-certificates、Python 3、python3-yaml、python3-cryptography、OpenSSH、Docker 和 systemd。安装器添加受限的 SSH 命令，保留原有维护通道。
 3. 将业务容器的 /cube.crt 只读绑定源改为 `/etc/cube-edge/${SITE}/trust.pem`，按组件文档重新创建该容器。每个实例独立挂载。证书包包含启用的 Debian Mozilla 公共根及 Cube 内部根，不会修改全机信任。若另有组织私有 CA，先评估并扩展证书包来源。
 4. 在 M 的 Portal config.yaml 填写如下映射，重新渲染，将生成的 web-trust.json 以 0600 安装到 /etc/cube-policy/web-trust.json。配置应与已启用的 Web 实例一一对应。移回本机后删除对应行并重新安装映射。
 
@@ -754,6 +754,10 @@ python3 cube-portal/database/identity.py
 6. 重启 cube-policy、cube-delivery、各站点接收端和节点代理，先执行 `systemctl start cube-roles` 再执行 `systemctl restart cube-push`，确保相同策略版本也能收到新格式快照。检查三类标识是否一致，包括 IAM 列表、应用接入配置的 instance，以及各节点 /etc/cube-node-uuid。复查台账授权范围回执、采集时间及导出数据。
 
 ## 多网卡访问
+
+在支持 IPv6 的管理机上渲染 SSO 配置，Portal 和 ID 复用同一个浏览器入口配置。两个域名都应有正确的 A 和 AAAA 记录。回调 URL 沿用原 HTTPS 域名。用 `curl -4` 和 `curl -6` 分别核对登录页和回跳，IPv6 直连 `/join/install.py` 和 `/cube-toolkit/` 必须被拒绝。升级时同步更新管理端程序及接入包，确保机器间请求仍通过 IPv4 发起。
+
+直连 SSH 复用系统 sshd 和同一套 PAM 规则。安装不会改写原有监听范围。需要双栈时，先在受信网段分别放行 IPv4、IPv6，再用 `sshd -T | grep -E '^(addressfamily|listenaddress) '` 检查配置，`ss -lntp` 核对实际监听。保留控制台，分别用 `ssh -4`、`ssh -6` 验证授权成功和无授权拒绝。地址变化后重新测试。Tunnel 专用 sshd 保持监听 127.0.0.1，禁止把 2222 暴露给主机网络。LDAPS、策略下发和注册仍需内网 IPv4。
 
 参考部署使用同版本 SSO 的 id.template 和 /etc/nginx/cube-web.inc。首次启用前在主机或上游防火墙仅允许校园网和受信任的虚拟网络访问 TCP 443。按实际入站接口和地址段配置，禁止公网直接访问源站。通配监听本身不执行 Cloudflare Access 检查。公网仍经 Tunnel 进入 127.0.0.1:8443。
 

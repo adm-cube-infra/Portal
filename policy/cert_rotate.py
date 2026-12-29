@@ -70,7 +70,7 @@ def save_pairs(values):
 def trust(nodes, certs):
     for host in nodes:
         result = run(
-            "ssh",
+            "ssh", "-4",
             "-F",
             "/dev/null",
             "-o",
