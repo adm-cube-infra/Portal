@@ -300,6 +300,36 @@ def publish(target):
         time.sleep(0.2)
 
 
+REPORT = Path("/run/cube-push/report/status.json")
+
+
+def usage_report(app, grants):
+    """Project a current hub report to this Usage instance, never block policy delivery."""
+    try:
+        source = json.loads(REPORT.read_bytes())
+        if (source["revision"] != grants["revision"] or source["projection_run"] != grants["run"]
+                or type(source["at"]) is not int or not -2 <= time.time() - source["at"] < 16
+                or source["roles"] not in ("ok", "failed", "pending")):
+            return {}
+        # The hub indexes watchers by connection number, Usage indexes nodes by alias.
+        nodes = {}
+        allowed = set(app.get("sources", []))
+        for record in source["nodes"].values():
+            alias = record["id"]
+            if alias not in allowed:
+                continue
+            if (alias in nodes or type(record["online"]) is not bool
+                    or not isinstance(record["title"], str) or not isinstance(record["result"], str)
+                    or any(type(record.get(k, 0)) is not int for k in ("revision", "seen", "last_ok"))):
+                return {}
+            nodes[alias] = {key: record[key] for key in ("title", "revision", "online", "result", "last_ok")}
+            nodes[alias]["seen"] = record.get("seen", 0)
+        return dict(at=source["at"], roles=source["roles"], nodes=nodes,
+                    revision=source["revision"], projection_run=source["projection_run"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return {}
+
+
 def instance_snapshot(app, grants, sessions, report=None):
     """Send one instance only its own grants, translated to the adapter's local names."""
     kind, key = app["kind"], app["id"]
@@ -343,7 +373,7 @@ def instance_snapshot(app, grants, sessions, report=None):
     if kind == "usage":
         payload["sources"] = app.get("sources", [])
         payload["node_uuids"] = app.get("node_uuids", {})
-    if report and kind == "usage":
+    if report is not None and kind == "usage":
         payload["report"] = report
     return payload
 
@@ -356,7 +386,9 @@ def deliver_instance(item, grants, sessions, master):
             master, (uid + ":" + purpose).encode(), hashlib.sha256
         ).hexdigest()
 
-    payload = instance_snapshot(item, grants, sessions)
+    # {} invalidates a previous status file when the hub is unavailable or changing runs.
+    report = usage_report(item, grants) if item["kind"] == "usage" else None
+    payload = instance_snapshot(item, grants, sessions, report)
     raw = json.dumps(payload, separators=(",", ":")).encode()
     if item["kind"] == "usage":
         scope = dict(client=item["id"], op="scope", sources=payload["sources"],
@@ -417,8 +449,10 @@ def dynamic_targets():
                 for item in grants.get("instances", []):
                     name = item["id"]
                     previous, last = done.get(name, (None, 0))
+                    # Usage expires reports after 16s. Reserve time for both HTTPS callbacks.
+                    refresh = 5 if item["kind"] == "usage" else 10
                     if name not in inflight and (
-                        stamp != previous or time.monotonic() - last > 10
+                        stamp != previous or time.monotonic() - last >= refresh
                     ):
                         inflight[name] = (
                             pool.submit(
