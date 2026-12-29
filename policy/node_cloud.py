@@ -14,7 +14,8 @@ def reconcile(db, r):
     node = r["id"]
     check(re.fullmatch("c[1-9][0-9]{0,2}", node), "node")
     cfg = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "cloud").read_text())
-    host = f"{r['app']['dns']}-test.external.example.org"
+    host = r["app"].get("externalDns", f"{r['app']['dns']}-test.external.example.org")
+    check(host and host.endswith(".external.example.org"), "external DNS")
     name = f"cube-{node}-test"
     claim = "ssh_external_" + node
     resources = r["resources"]

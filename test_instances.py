@@ -16,12 +16,13 @@ class IdentityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 instances.canonical(bad)
 
-    def test_caller_provided_uuid_independent_of_group(self):
+    @patch.object(modules, "resolve_ipv4", return_value="192.0.2.3")
+    def test_caller_provided_uuid_independent_of_group(self, resolver):
         uid = str(uuid4())
         refs = set()
         for kind in modules.TYPES:
             app = modules.descriptor(dict(kind=kind, instance=uid.upper(), title="站点",
-                ip="192.0.2.3", origin="https://a.example.org", redirect="https://a.example.org/auth"), {})
+                origin="https://a.example.org", redirect="https://a.example.org/auth"), {})
             self.assertEqual(app["instance"], uid)
             self.assertFalse(app["id"].endswith(uid.replace("-", "")[:20]))
             refs.add(app["id"])

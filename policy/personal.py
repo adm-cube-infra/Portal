@@ -408,8 +408,8 @@ def external_ssh(rights, *, db=None, node=None):
     if any(n != "m" for n in nodes):
         with nullcontext(db) if db is not None else storage.connect() as conn:
             # The policy flag is set before Tunnel, Access and DNS converge.
-            enrolled = {n: (phase, wan) for n, phase, wan in conn.execute(
-                "SELECT id,phase,wan FROM enrolled"
+            enrolled = {n: (phase, wan, dns) for n, phase, wan, dns in conn.execute(
+                "SELECT id,phase,wan,app->>'externalDns' FROM enrolled"
             )}
     for n in nodes:
         message = None
@@ -420,7 +420,7 @@ def external_ssh(rights, *, db=None, node=None):
             elif not active:
                 message = "该节点尚未开通外网 SSH"
         else:
-            phase, wan = enrolled.get(n, (None, False))
+            phase, wan, dns = enrolled.get(n, (None, False, None))
             if not wan:
                 message = "该节点尚未开通外网 SSH"
             elif phase != "active":
@@ -430,7 +430,7 @@ def external_ssh(rights, *, db=None, node=None):
         if not message and not rights[e.EXTERNAL[n]]["value"]:
             message = "当前策略未允许外网 SSH"
         if not message:
-            addresses[n] = node_host(n, domain)
+            addresses[n] = dns if n != "m" and dns else node_host(n, domain)
         elif root:
             status[n] = message
     return addresses, status
@@ -445,7 +445,7 @@ def lan_address(app):
         from urllib.parse import urlsplit
         name=urlsplit(e.BY_ID[app]["origin"]).hostname
     elif app in e.NODES:
-        name = node_host(app, domain)
+        name = e.BY_ID[app].get("internalDns") or node_host(app, domain)
     else:
         name = (
             ("id" if app == "iam" else e.BY_ID[app].get("dns", app))

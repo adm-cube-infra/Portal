@@ -100,18 +100,18 @@
         <label>类型<select name="kind"><option value="ai">Cube AI</option><option value="usage">Cube Usage</option><option value="overleaf">Overleaf</option><option value="oidc">通用 OIDC</option></select></label>
         <label>实例 UUID（选填）<input name="instance" maxlength="36" autocomplete="off" spellcheck="false" placeholder="留空自动分配"></label>
         <label>应用名称<input name="title" maxlength="60" required></label>
-        <label>内网入口<input name="origin" type="url" required placeholder="https://app.example.edu"></label>
-        <label>外网入口（选填）<input name="publicOrigin" type="url" placeholder="https://app.example.org"></label>
+        <label>内网入口<input name="origin" type="text" required placeholder="https://app.example.edu"></label>
+        <label>外网入口（选填）<input name="publicOrigin" type="text" placeholder="https://app.example.org"></label>
         <label data-for="oidc">登录回调<input name="redirect" type="url" required></label>
         <label data-for="ai usage overleaf">策略接收地址<input name="receiver" type="url" placeholder="默认使用应用入口下的 /cube-module/snapshot"></label>
         <div data-for="usage">管理范围<div id="module-sources"></div></div>
         <button type="submit" disabled>登记应用</button>
       </form>
       <form id="bmc-add" hidden>
-        <label>BMC IPv4 地址<input name="ip" required placeholder="192.0.2.20"></label>
-        <label>设备名称（选填）<input name="title" maxlength="60" placeholder="默认使用 BMC 和 IP"></label>
+        <label>内网入口<input name="origin" type="text" required placeholder="https://bmc.example.edu"><output aria-live="polite"></output></label>
+        <label>设备名称（选填）<input name="title" maxlength="60" placeholder="默认使用 BMC 和域名"></label>
         <label>实例 UUID（选填）<input name="instance" maxlength="36" autocomplete="off" spellcheck="false" placeholder="留空自动分配"></label>
-        <label>外网入口（选填）<input name="publicOrigin" type="url" placeholder="https://bmc.example.org"></label>
+        <label>外网入口（选填）<input name="publicOrigin" type="text" placeholder="https://bmc.example.org"></label>
         <button type="submit" disabled>生成 RADIUS 配置</button>
       </form>
       <p role="status" id="module-notice"></p>
@@ -127,11 +127,12 @@
       <p id="module-list-empty" hidden>未找到匹配的服务</p><div id="module-list"></div>
     </div>
     <div id="node-panel" hidden>
-      <p id="node-dns-hint" hidden>登记前，请在内网 DNS 或管理节点的 hosts 中配置 <code id="node-next-dns"></code>，使其只解析到下方填写的内网 IPv4。</p>
+      <p id="node-dns-hint">管理机将从内网 DNS 或 hosts 解析唯一的 IPv4。</p>
       <form id="nodes-register" aria-describedby="node-dns-hint">
         <label>节点名称<input name="title" required maxlength="32" placeholder="计算节点 3"></label>
         <label>实例 UUID（选填）<input name="instance" maxlength="36" autocomplete="off" spellcheck="false" placeholder="留空自动分配"></label>
-        <label>内网 IPv4<input name="ip" required placeholder="192.0.2.126"></label>
+        <label>内网域名<input name="internalDns" required placeholder="gpu-a.example.edu"><output aria-live="polite"></output></label>
+        <label>外网 SSH 域名（选填）<input name="externalDns" placeholder="training.external.example.org"></label>
         <button disabled>登记节点</button>
       </form>
       <p role="status" id="node-occupant"></p>

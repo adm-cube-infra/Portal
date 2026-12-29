@@ -44,6 +44,8 @@ TRANSPORT = "dns"
 
 def compute_dns(app):
     """Use the enrolled DNS name for transport and retain host for source checks."""
+    if app.get("internalDns"):
+        return app["internalDns"]
     name = app["dns"]
     if not re.fullmatch("[a-z][a-z0-9-]{0,39}", name):
         raise ValueError("无效计算节点名称")

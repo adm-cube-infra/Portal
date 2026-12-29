@@ -1,6 +1,6 @@
 """Instance descriptors live in the same immutable revisions as application rights."""
 
-import base64, copy, hashlib, hmac, json, os, re
+import socket, base64, copy, hashlib, hmac, json, os, re
 from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -81,10 +81,42 @@ def device_ip(value):
     try:
         ip = IPv4Address(value if isinstance(value, str) else "")
     except ValueError:
-        raise ValueError("请填写 BMC 的 IPv4 地址") from None
+        raise ValueError("解析结果不是有效的 IPv4 地址") from None
     if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or int(ip) < 2**24:
         raise ValueError("需要可路由的 BMC 单播地址")
     return str(ip)
+
+
+def web_origin(value):
+    if isinstance(value, str) and "://" not in value:
+        value = "https://" + value
+    origin = address(value, True)
+    # Browser URL parsers accept abbreviated, octal and hexadecimal IPv4.
+    last = urlsplit(origin).hostname.rsplit(".", 1)[-1]
+    if re.fullmatch(r"[0-9]+|0x[0-9a-f]*", last):
+        raise ValueError("网页入口必须使用 HTTPS 域名")
+    return origin
+
+
+def hostname(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9.-]+", value):
+        raise ValueError("请填写完整域名，不含协议、端口或路径")
+    return urlsplit(web_origin(value)).hostname
+
+
+def resolve_ipv4(name, expected=None):
+    name = hostname(name)
+    try:
+        ips = {entry[4][0] for entry in socket.getaddrinfo(
+            name, None, socket.AF_INET, socket.SOCK_STREAM)}
+    except socket.gaierror:
+        ips = set()
+    if len(ips) != 1:
+        raise ValueError(f"请在管理机 DNS 或 hosts 中为 {name} 配置唯一 IPv4")
+    ip = device_ip(ips.pop())
+    if expected and expected != ip:
+        raise ValueError(f"{name} 的解析已变化，原地址为 {expected}，请重新核对")
+    return ip
 
 
 def descriptor(data, nodes):
@@ -93,11 +125,11 @@ def descriptor(data, nodes):
         raise ValueError("不支持的应用类型")
     callback, home, admin, replica = TYPES[kind]
     if kind == "bmc":
-        ip = device_ip(data.get("ip"))
-        origin = "https://" + ip
-        data = dict(data, title=data.get("title") or "BMC · " + ip)
+        origin = web_origin(data.get("origin"))
+        ip = resolve_ipv4(urlsplit(origin).hostname, data.get("resolvedIp"))
+        data = dict(data, title=data.get("title") or "BMC · " + urlsplit(origin).hostname[:54])
     else:
-        origin = address(data.get("origin"), True)
+        origin = web_origin(data.get("origin"))
     requested = data.get("instance")
     uid = str(uuid4()) if requested in (None, "") else instances.canonical(requested)
     # Internal group names are bounded. Never truncate a caller-selected UUID
@@ -117,7 +149,7 @@ def descriptor(data, nodes):
     if kind == "bmc":
         row.update(radiusIp=ip, protected=True)
     if data.get("publicOrigin"):
-        public = address(data["publicOrigin"], True)
+        public = web_origin(data["publicOrigin"])
         if public == origin:
             raise ValueError("内外网入口不能相同")
         row.update(
@@ -272,6 +304,12 @@ def plan(current, data, engine):
             if item["phase"] not in ("ready","disabled","maintenance"):
                 raise ValueError("请先让应用进入维护，再修改接入信息")
             item["keyRef"] = str(uuid4())
+        elif op == "bmcOrigin":
+            if not item.get("radiusIp"):
+                raise ValueError("请选择 BMC 实例")
+            item["origin"] = web_origin(data.get("origin"))
+            resolve_ipv4(urlsplit(item["origin"]).hostname, item["radiusIp"])
+            item["links"]["打开应用"] = item["origin"]
         elif op == "rename":
             item["title"] = title(data.get("title"))
         elif op in TRANSITIONS[item["phase"]]:
@@ -284,10 +322,10 @@ def plan(current, data, engine):
     urls = [a[k] for a in active for k in ("origin", "publicOrigin") if k in a]
     if len(urls) != len(set(urls)):
         raise ValueError("内外网入口已被其他实例使用")
-    for key in ("title", "origin", "receiver"):
+    for key in ("title", "origin", "receiver", "radiusIp"):
         values = [a[key].casefold() for a in active if key in a]
         if len(values) != len(set(values)):
-            raise ValueError("应用名称、地址或接收端重复")
+            raise ValueError("应用名称、入口、BMC 来源 IP 或接收端重复")
     if any(item["title"].casefold() == a["title"].casefold() for a in engine.BASE):
         raise ValueError("与现有应用重名")
     catalog = engine.build_catalog(rows)
@@ -359,6 +397,8 @@ def require_radius():
 def manage(data, current, actor, commit):
     import engine, rollout, toolkit
 
+    if data.get("op") == "resolve":
+        return dict(ip=resolve_ipv4(urlsplit(web_origin(data.get("origin"))).hostname))
     if data.get("op") == "list":
         import enroll
         with toolkit.storage.connect(named=True) as db:

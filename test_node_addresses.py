@@ -25,7 +25,7 @@ class Addresses(unittest.TestCase):
             KNOWN_HOSTS=self.known, policy=self.lab, cluster=self.manifest.parent,
             SSH_PORT=2222, check=Mock(),
             engine=SimpleNamespace(BASE=[dict(id="m", host="192.0.2.1")],
-                                   compute_dns=lambda a: a["dns"] + ".example.org"))
+                                   compute_dns=lambda a: a.get("internalDns") or a["dns"] + ".example.org"))
         self.rows = []
         self.files = {}
         self.ops = []
@@ -215,7 +215,7 @@ class EnrollmentDNS(unittest.TestCase):
         ):
             spec.loader.exec_module(self.enroll)
         self.engine = SimpleNamespace(BY_ID={"m": {}}, APPS=[], GIDS={}, NODES={"m": "192.0.2.1"},
-                                      TRANSPORT="dns", compute_dns=lambda a: a["dns"] + ".example.org")
+                                      TRANSPORT="dns", compute_dns=lambda a: a.get("internalDns") or a["dns"] + ".example.org")
         self.enroll.engine = self.engine
         self.rows = [dict(id="c1", dns="server1", phase="active", join_origin=None, host_key=None)]
         self.db = Mock()
@@ -239,33 +239,38 @@ class EnrollmentDNS(unittest.TestCase):
         yield self.db
 
     def request(self, op):
-        return self.enroll.admin(dict(op=op, title="Compute", ip="192.0.2.14"), "admin", {})
+        return self.enroll.admin(dict(op=op, title="Compute", internalDns="gpu-A.example.org", externalDns="rack.external.example.org", resolvedIp="192.0.2.14"), "admin", {})
 
-    def test_list_and_registration_share_the_next_free_name(self):
-        self.engine.APPS.append(dict(dns="server2"))
+    def test_registration_uses_custom_name_independent_of_slot(self):
+        self.engine.BY_ID["c2"] = {}
         self.engine.GIDS["reserved"] = 32150
         result = self.request("list")
         self.assertEqual(result["items"][0]["internalDns"], "server1.example.org")
-        self.assertEqual(result["nextDns"], "server4.example.org")
+        self.assertNotIn("nextDns", result)
         self.lookup.return_value = [(None, None, None, None, ("192.0.2.14", 0))]*2
         self.assertEqual(self.request("register")["id"], "c4")
-        self.assertEqual(self.lookup.call_args.args[0], result["nextDns"])
+        self.assertEqual(self.lookup.call_args.args[0], "gpu-a.example.org")
+
+    def test_rejects_wrong_zone_and_ip_literals(self):
+        for args in (dict(internalDns="192.0.2.1"), dict(internalDns="foo.example.org", externalDns="foo.notexternal.example.org")):
+            with self.assertRaises(ValueError):
+                self.enroll.admin(dict(op="register",title="Lab",**args), "admin", {})
+        self.lookup.assert_not_called()
 
     def test_bad_dns_never_issues_ticket(self):
         for ips in ([], ["192.0.2.15"], ["192.0.2.14", "192.0.2.15"]):
             self.lookup.return_value = [(None, None, None, None, (ip, 0)) for ip in ips]
-            with self.assertRaisesRegex(ValueError, "server2.example.org.*192.0.2.14"):
+            with self.assertRaisesRegex(ValueError, "gpu-a.example.org"):
                 self.request("register")
         self.lookup.side_effect = self.enroll.socket.gaierror
-        with self.assertRaisesRegex(ValueError, "server2.example.org"):
+        with self.assertRaisesRegex(ValueError, "gpu-a.example.org"):
             self.request("register")
         self.assertFalse(any(c.args[0].startswith(("INSERT", "UPDATE"))
                              for c in self.db.execute.call_args_list))
 
-    def test_ip_transport_has_no_dns_dependency(self):
+    def test_ip_transport_resolves_once_at_enrollment(self):
         self.engine.TRANSPORT = "ip"
         result = self.request("list")
-        self.assertIsNone(result["nextDns"])
-        self.assertIsNone(result["items"][0]["internalDns"])
+        self.lookup.return_value = [(None, None, None, None, ("192.0.2.14", 0))]
         self.assertEqual(self.request("register")["id"], "c2")
-        self.lookup.assert_not_called()
+        self.lookup.assert_called_once()

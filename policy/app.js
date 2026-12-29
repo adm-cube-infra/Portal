@@ -1056,7 +1056,7 @@ async function monitor() {
       r.stage===4?"查看回执":"正在复核";
     const labels={conditional:"有条件生效 · 继续清理",draining:"等待进程退出",ok:"已确认",pending:"等待确认",failed:"失败，重试中",offline:"离线"};
     $("#receipts").innerHTML=r.rows.map(x=>'<div><span>'+esc(x.title)+'</span><small>'+ (x.revision?'v'+esc(x.revision)+' · ':'')+labels[x.result]+'</small></div>').join("");
-    const actions={policy:"策略",create:"创建",email:"邮箱",enable:"启用",disable:"禁用",archive:"归档",restore:"恢复",maintain:"进入维护",publish:"开通外网",unpublish:"撤下外网",register:"登记应用",rename:"应用改名",remove:"移除应用"};
+    const actions={policy:"策略",create:"创建",email:"邮箱",enable:"启用",disable:"禁用",archive:"归档",restore:"恢复",maintain:"进入维护",publish:"开通外网",unpublish:"撤下外网",register:"登记应用",bmcOrigin:"修改 BMC 内网入口",rename:"应用改名",remove:"移除应用"};
     $("#operations").innerHTML=(r.history||[]).slice(0,8).map(x=>'<div><span>'+esc(x.actor)+' · '+(actions[x.action]||"配置变更")+' '+esc(x.subject)+'</span><small>'+esc(x.id.slice(0,8))+' · '+(x.phase==="cancelled"?"已取消":x.phase!=="saved"?"处理中":"v"+x.revision+(x.revision<=r.effective?(x.confirmed && x.confirmed!==x.revision?" 随 v"+x.confirmed+" 生效":x.conditional?" 有条件生效":" 已生效"):" 同步中"))+'</small></div>').join("");
     gate();
     if (wasBlocked && !blocked && edit && !simulation) simulate();
@@ -1213,10 +1213,9 @@ async function nodes(data={op:"list"}) {
       $("#nodes-register").reset();
     }
     if(data.op!=="list")nodeActionError="";
-    const {items,events,occupant,joinOps,nextDns}=out.items?out:await readNodes();
+    const {items,events,occupant,joinOps}=out.items?out:await readNodes();
     if(session!==nodeSession)return;
-    $("#node-dns-hint").hidden=!nextDns||!!occupant;
-    $("#node-next-dns").textContent=nextDns||"";
+    $("#node-dns-hint").hidden=!!occupant;
     const current=items.find(x=>x.id===occupant);
     $("#nodes-register button").disabled=blocked||!!occupant;
     $("#node-occupant").textContent=current?
@@ -1228,9 +1227,9 @@ async function nodes(data={op:"list"}) {
       if(r.phase==="active")ops.push(r.wan?"unpublish":"publish");
       if(r.wan&&(r.phase==="maintenance"||(r.phase==="failed"&&r.detail.startsWith("publish / "))))ops.push("unpublish");
       const hint = r.phase==="ticket"&&!r.valid?(r.detail||"令牌已过期，请重新签发"):({prepared:"在节点继续执行 python3 /root/cube-join.py",update:"在节点执行安装命令更新组件",installing:"如执行中断，在节点重新运行安装命令"})[r.phase]||"";
-      return '<section data-instance-row="'+esc(r.instance)+'"><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong>'+uuidLine(r.instance)+'<p>'+esc(r.ip)+(r.internalDns?" · "+esc(r.internalDns):"")+(r.wan?" · "+esc(r.dns)+"-test.external.example.org":"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
+      return '<section data-instance-row="'+esc(r.instance)+'"><strong>'+esc(r.title)+' · '+esc(r.id)+'</strong>'+uuidLine(r.instance)+'<p>'+esc(r.ip)+(r.internalDns?" · "+esc(r.internalDns):"")+(r.externalDns?" · "+esc(r.externalDns)+(r.wan?"":"（未发布）"):"")+' · '+esc(r.phase==="ticket"&&!r.valid?"未接入":nodeLabels[r.phase]||r.phase)+' '+esc(r.detail===hint?"":r.detail)+' '+esc(hint)+'</p>'+
         (r.hostFingerprint?'<p>SSH 主机指纹（ED25519） <code style="overflow-wrap:anywhere">'+esc(r.hostFingerprint)+'</code></p>':'')+
-        ops.map(op=>'<button type="button" data-ip="'+esc(r.ip)+'" data-dns="'+esc(r.dns)+'" data-node="'+esc(r.id)+'" data-epoch="'+r.epoch+'" data-op="'+op+'" '+(blocked||(occupant&&r.id!==occupant&&joinOps.includes(op))?'disabled':'')+'>'+(op==='cancel'&&r.phase==='cancel_failed'?'重试撤销':(op==="ticket"&&r.phase==="new"?"签发令牌":nodeOps[op]))+'</button>').join("")+'</section>';
+        ops.map(op=>'<button type="button" data-ip="'+esc(r.ip)+'" data-dns="'+esc(r.externalDns)+'" data-node="'+esc(r.id)+'" data-epoch="'+r.epoch+'" data-op="'+op+'" '+(blocked||(occupant&&r.id!==occupant&&joinOps.includes(op))?'disabled':'')+'>'+(op==='cancel'&&r.phase==='cancel_failed'?'重试撤销':(op==="ticket"&&r.phase==="new"?"签发令牌":nodeOps[op]))+'</button>').join("")+'</section>';
     }).join("")||"暂无计算节点";
     filterInstances("node-cards");
     $("#node-events").innerHTML=events.map(x=>'<p>'+esc([x.stamp,x.node,x.actor,nodeLabels[x.phase],x.detail].join(' · '))+'</p>').join("");
@@ -1249,10 +1248,48 @@ async function nodes(data={op:"list"}) {
     if(nodeSession)nodePoll=setTimeout(()=>nodes(),session===nodeSession?3500:0);
   }
 }
-$("#nodes-register").onsubmit=e=>{e.preventDefault();if(blocked||$("#nodes-register button").disabled)return;nodes({op:"register",...Object.fromEntries(new FormData(e.target))})};
+function resolvedForm(form, field, submit){
+  const input=form.elements[field], hint=form.querySelector("output");
+  let timer, revision=0, pending, sending=false;
+  function lookup(){
+    clearTimeout(timer);
+    if(!input.value.trim())return;
+    if(pending)return pending;
+    const rev=revision, origin=input.value.trim();
+    hint.textContent="正在解析…";
+    pending=request("modules",{op:"resolve",origin}).then(({ip})=>{
+      if(rev!==revision)return;
+      hint.textContent=(field==="origin"?"RADIUS 来源 IPv4 · ":"IPv4 · ")+ip;
+      return ip;
+    }).catch(err=>{
+      if(rev===revision){hint.textContent=err.message;pending=null}
+    });
+    return pending;
+  }
+  function clear(){
+    clearTimeout(timer);revision++;pending=null;hint.textContent="";
+  }
+  input.oninput=()=>{clear();timer=setTimeout(lookup,500)};
+  form.addEventListener("reset",clear);
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(sending||blocked||form.querySelector("button").disabled)return;
+    sending=true;
+    try{
+      const resolvedIp=await lookup();
+      if(!resolvedIp||!form.closest("dialog")?.open||!form.getClientRects().length||blocked||form.querySelector("button").disabled)return;
+      const data=Object.fromEntries(new FormData(form));
+      data[field]=input.value.trim();
+      await submit({...data,resolvedIp});
+    }finally{sending=false}
+  };
+}
+resolvedForm($("#nodes-register"),"internalDns",data=>nodes({op:"register",...data}));
 $("#node-cards").onclick=e=>{
   const {node:id,epoch,op}=e.target.dataset;
-  if(id&&confirm(nodeOps[op]+" · "+id+"？"+(["cancel","detach"].includes(op)?"仅撤销 IAM 侧接入，目标机上的安装和文件会保留。":op==="archive"?"永久封存此 UUID，不能恢复。":"")))nodes({op,id,epoch:Number(epoch)});
+  const externalDns=op==="publish" && !e.target.dataset.dns ? prompt("外网 SSH 完整域名") : "";
+  if(op==="publish"&&!e.target.dataset.dns&&!externalDns)return;
+  if(id&&confirm(nodeOps[op]+" · "+id+"？"+(["cancel","detach"].includes(op)?"仅撤销 IAM 侧接入，目标机上的安装和文件会保留。":op==="archive"?"永久封存此 UUID，不能恢复。":"")))nodes({op,id,epoch:Number(epoch),externalDns});
 };
 
 // Application instances are managed only from the superuser console.
@@ -1260,7 +1297,7 @@ $("#node-cards").onclick=e=>{
   const dialog = $("#module-dialog"), list=$("#module-list"), form=$("#module-add"), bmc=$("#bmc-add");
   const types={ai:"Cube AI",overleaf:"Overleaf",usage:"Cube Usage",oidc:"OIDC",bmc:"BMC"};
   const labels={ready:"待启用",active:"已启用",maintenance:"维护中",disabled:"已停用"};
-  const actions={rekey:"轮换接入密钥",scope:"管理范围",enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"永久注销",credentials:"手动接入配置",toolkit:"下载 config.yaml",cancel:"取消接入",detach:"强制解除"};
+  const actions={bmcOrigin:"修改内网入口",rekey:"轮换接入密钥",scope:"管理范围",enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"永久注销",credentials:"手动接入配置",toolkit:"下载 config.yaml",cancel:"取消接入",detach:"强制解除"};
   let catalog, writing=false, timer, pendingDevice, secretTimer;
   const radius=$("#radius-config"), key=$("#radius-secret");
   function conceal(){
@@ -1340,6 +1377,7 @@ $("#node-cards").onclick=e=>{
         const t=item.toolkit, phase=t?.phase;
         const text={ticket:t?.valid?"等待安装 · 令牌 20 分钟有效":"令牌已过期，请重新下载",claimed:"已领取配置 · 等待健康回执",failed:"部署失败 · "+(t?.detail||"")+"，排障后重新运行 bin/up",healthy:"健康检查通过 · 请核对 SSH 主机指纹并确认启用",linked:item.phase==="disabled"?"已停用 · 运行 bin/remove 后自动解除关联":"已关联",detached:"已解除关联 · 恢复请使用原 Toolkit 目录",cancelled:"已取消接入 · 可重新下载配置"};
         const buttons=[...((item.callback||item.radiusIp)?["credentials"]:[]),"rename"];
+        if(item.radiusIp)buttons.push("bmcOrigin");
         if(item.receiver){
           if(["ready","disabled"].includes(item.phase)&&(!t||["ticket","detached","cancelled"].includes(phase)))buttons.push("toolkit");
           if(["ticket","claimed","failed","healthy"].includes(phase))buttons.push("cancel");
@@ -1433,6 +1471,9 @@ $("#node-cards").onclick=e=>{
     }else if(op==="rekey"){
       const msg=item.radiusIp?"请将新共享密钥手工填入设备，验证后再启用。":item.receiver&&item.phase!=="ready"?"将分发到已登记的实例，重建对应 Web 容器并验证接收端。":"请在接入配置中重新取用新密钥。";
       if(confirm(item.title+" · 原密钥将失效。"+msg))await write({op,instance});
+    }else if(op==="bmcOrigin"){
+      const origin=prompt("BMC 内网入口（HTTPS 域名）",item.origin);
+      if(origin?.trim() && origin.trim()!==item.origin)await write({op,instance,origin:origin.trim()});
     }else if(op==="rename"){
       const title=prompt("应用名称",item.title);
       if(title)await write({op,instance,title});
@@ -1457,10 +1498,7 @@ $("#node-cards").onclick=e=>{
     const data=new FormData(form);
     write({op:"register",...Object.fromEntries(data),...selection(form)});
   };
-  bmc.onsubmit=e=>{
-    e.preventDefault();
-    write({op:"register",kind:"bmc",...Object.fromEntries(new FormData(bmc))});
-  };
+  resolvedForm(bmc,"origin",data=>write({op:"register",kind:"bmc",...data}));
   $("#module-open").onclick=()=>{
     if(!discard())return;
     $("#module-sources").innerHTML=sourceFields();

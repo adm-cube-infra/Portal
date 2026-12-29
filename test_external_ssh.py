@@ -28,7 +28,7 @@ class ExternalSSH(unittest.TestCase):
         ]
         vars(e).update(e.build_catalog([]))
         self.db = Mock()
-        self.db.execute.return_value = [("c1", "active", True), ("c2", "active", True)]
+        self.db.execute.return_value = [("c1", "active", True, None), ("c2", "active", True, None)]
         self.cfg = dict(
             defaults=e.DEFAULTS, force={}, approved={},
             users=dict(person=dict(roles=["admin"])),
@@ -57,6 +57,14 @@ class ExternalSSH(unittest.TestCase):
         rights = self.engine.evaluate(self.cfg, self.user)
         return self.personal.external_ssh(rights, db=self.db, node=node)
 
+    def test_custom_ssh_domains(self):
+        self.db.execute.return_value = [("c1", "active", True, "fast.outside.example")]
+        self.engine.BY_ID["c1"]["internalDns"] = "gpu-a.inside.example"
+        with patch.dict(os.environ, CUBE_INTERNAL_DOMAIN="inside.example"), patch.object(
+                self.personal.socket, "gethostbyname", return_value="192.0.2.33"):
+            self.assertEqual(self.personal.lan_address("c1")["name"], "gpu-a.inside.example")
+        self.assertEqual(self.view("c1"), ({"c1":"fast.outside.example"}, {}))
+
     def test_inherited_root_and_published_nodes(self):
         self.assertEqual(self.view(), (dict(
             m="management-lab.outside.example",
@@ -71,12 +79,12 @@ class ExternalSSH(unittest.TestCase):
     def test_withdrawn(self):
         self.conf.return_value = False
         self.cfg["node_public"] = dict(c1=False, c2=False)
-        self.db.execute.return_value = [("c1", "active", False), ("c2", "active", False)]
+        self.db.execute.return_value = [("c1", "active", False, None), ("c2", "active", False, None)]
         self.assertEqual(self.view(), ({}, dict.fromkeys(("m", "c1", "c2"), "该节点尚未开通外网 SSH")))
         self.unit.assert_not_called()
 
     def test_pending_stale_or_missing(self):
-        self.db.execute.return_value = [("c1", "publish", True), ("c2", "active", False)]
+        self.db.execute.return_value = [("c1", "publish", True, None), ("c2", "active", False, None)]
         self.unit.return_value = SimpleNamespace(returncode=3, stdout=b"inactive\n")
         addresses, status = self.view()
         self.assertFalse(addresses)
@@ -105,7 +113,7 @@ class ExternalSSH(unittest.TestCase):
         self.cfg["users"]["person"]["rules"]["ssh_external_c1"] = True
         self.assertEqual(set(self.view()[0]), {"c1", "c2"})
         self.cfg["node_public"]["c1"] = False
-        self.db.execute.return_value = [("c2", "failed", True)]
+        self.db.execute.return_value = [("c2", "failed", True, None)]
         self.assertEqual(self.view(), ({}, {}))
         self.user["posix"] = False
         self.assertEqual(self.view(), ({}, {}))

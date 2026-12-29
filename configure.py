@@ -257,7 +257,6 @@ def generate(cfg):
     (OUT / "policy/registered.json").unlink(missing_ok=True)
     for file in ["policy/enroll.py", "policy/provision.py", "policy/nginx.inc"]:
         edit(file, {"192.0.2.0/24": network})
-    edit("policy/index.html", {"192.0.2.126": str(network[1])})
     edit("policy/app.js", {"const SSH_PORT = 22;": f'const SSH_PORT = {p["ssh_port"]};'})
     edit("edge/usage.nginx", {":14885": ":" + str(ports["usage"])})
     check(

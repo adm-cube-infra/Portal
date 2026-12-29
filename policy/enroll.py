@@ -2,7 +2,7 @@
 
 import secrets, hashlib, re, ipaddress, json, time, hmac, base64, socket
 from pathlib import Path
-import storage, engine, toolkit, os
+import modules, storage, engine, toolkit, os
 from instances import allocate
 from psycopg.types.json import Jsonb
 
@@ -101,13 +101,21 @@ def finish_cancel(db, node, actor, origin):
 
 def next_number(rows):
     used = set(engine.BY_ID) | {row["id"] for row in rows}
-    names = {app.get("dns") for app in engine.APPS}
     gids = set(engine.GIDS.values())
     return next((
         n for n in range(1, 600)
-        if "c" + str(n) not in used and "server" + str(n) not in names
+        if "c" + str(n) not in used
         and not gids.intersection(32000 + n * 50 + j for j in (0, 10, 20, 30, 40))
     ), None)
+
+
+def wan_name(value):
+    if not value:
+        return ""
+    name = modules.hostname(value)
+    if not name.endswith(".external.example.org"):
+        raise ValueError("外网 SSH 域名必须属于本站 Cloudflare 区域 external.example.org")
+    return name
 
 
 def check_dns(app):
@@ -130,12 +138,13 @@ def admin(data, actor, config):
         if op == "list":
             items = list(
                 db.execute(
-                    """SELECT id,host(ip) ip,phase,join_origin,wan,public_keys->>'host' host_key,app->>'dns' dns,app->>'instance' instance,app->>'title' title,detail,operator,revision,epoch,to_char(updated,'YYYY-MM-DD HH24:MI:SS') updated,expiry>now() valid FROM enrolled ORDER BY length(id), id"""
+                    """SELECT id,host(ip) ip,phase,join_origin,wan,public_keys->>'host' host_key,app->>'dns' dns,app->>'internalDns' "internalDns",app->>'externalDns' "externalDns",app->>'instance' instance,app->>'title' title,detail,operator,revision,epoch,to_char(updated,'YYYY-MM-DD HH24:MI:SS') updated,expiry>now() valid FROM enrolled ORDER BY length(id), id"""
                 )
             )
-            number = next_number(items) if engine.TRANSPORT == "dns" else None
             for item in items:
-                item["internalDns"] = engine.compute_dns(item) if engine.TRANSPORT == "dns" else None
+                item["internalDns"] = item.get("internalDns") or engine.compute_dns(item)
+                if item.get("externalDns") is None:
+                    item["externalDns"] = item["dns"] + "-test.external.example.org"
                 key = item.pop("host_key")
                 if key:
                     blob = base64.b64decode(key.split()[1], validate=True)
@@ -151,7 +160,6 @@ def admin(data, actor, config):
             )
             return dict(
                 items=items,
-                nextDns=engine.compute_dns(dict(dns="server" + str(number))) if number else None,
                 events=events,
                 occupant=toolkit.occupant(db) or occupying(items),
                 joinOps=sorted(JOIN_OPS),
@@ -160,7 +168,11 @@ def admin(data, actor, config):
         if op in JOIN_OPS:
             check_slot(db, None if op == "register" else data["id"])
         if op == "register":
-            ip = str(ipaddress.IPv4Address(data["ip"]))
+            internal = modules.hostname(data.get("internalDns"))
+            external = wan_name(data.get("externalDns"))
+            if internal == external:
+                raise ValueError("内外网域名不能相同")
+            ip = modules.resolve_ipv4(internal, data.get("resolvedIp"))
             title = data["title"].strip()
             network = ipaddress.ip_network("192.0.2.0/24")
             address = ipaddress.ip_address(ip)
@@ -173,7 +185,8 @@ def admin(data, actor, config):
                 raise ValueError("请填写未使用的实验网地址和有效节点名称。")
             if db.execute(
                 """SELECT 1 FROM enrolled WHERE phase NOT IN ('archived','cancelled')
-                    AND (ip=%s OR app->>'title'=%s)""", (ip, title)
+                    AND (ip=%s OR app->>'title'=%s OR app->>'internalDns'=%s
+                         OR NULLIF(app->>'externalDns','')=%s)""", (ip, title, internal, external)
             ).fetchone():
                 raise ValueError("节点已登记。")
             n = next_number(db.execute("SELECT id FROM enrolled"))
@@ -187,7 +200,7 @@ def admin(data, actor, config):
                 gid=32000 + n * 50,
                 kind="compute",
                 watch=str(n),
-                dns="server" + str(n),
+                dns=node, internalDns=internal, externalDns=external,
                 externalMode="separate",
                 registered=True,
             )
@@ -249,6 +262,12 @@ def admin(data, actor, config):
                 raise ValueError("请重新签发令牌。")
             if row["phase"] not in allowed.get(op, set()):
                 raise PermissionError()
+        if op == "publish" and row["app"].get("externalDns") == "":
+            external = wan_name(data.get("externalDns"))
+            if not external or external == row["app"]["internalDns"]:
+                raise ValueError("请填写独立的外网 SSH 域名")
+            row["app"]["externalDns"] = external
+            db.execute("UPDATE enrolled SET app=%s WHERE id=%s", (Jsonb(row["app"]), node))
         if op == "cancel":
             if row["phase"] != "ticket":
                 check_slot(db, node)
