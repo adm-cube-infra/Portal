@@ -1,35 +1,32 @@
-"""Read-only view of recent successful logins."""
+"""Read one authenticated user's recent successful web logins on demand."""
 
-import json, subprocess, time, os
-from pathlib import Path
+import json
+import subprocess
+from uuid import UUID
+
+QUERY = """
+SELECT json_build_array(floor(extract(epoch FROM e.created))::bigint, host(e.client_ip))
+FROM authentik_events_event e
+JOIN authentik_core_user u ON u.id::text = e."user"->>'pk'
+WHERE u.uuid = :'subject'::uuid AND e.action = 'login'
+  AND e.app NOT ILIKE '%ldap%' AND e.created > now() - interval '30 days'
+ORDER BY e.created DESC LIMIT 10;
+"""
 
 
-def command(*args, script=None):
-    return subprocess.check_output(args, input=script, text=True, timeout=20)
-
-
-events = {}
-records = command(
-    "docker",
-    "compose", "-p", "auth", "exec", "-T", "postgresql",
-    "psql",
-    "-U",
-    "authentik",
-    "-d",
-    "authentik",
-    "-Atc",
-    """select json_build_array("user"->>'pk',extract(epoch from created)::bigint,host(client_ip))
-from authentik_events_event where action='login' and app not like '%ldap%' and created>now()-interval '30 days' order by created desc limit 2000""",
-)
-for line in records.splitlines():
-    pk, at, ip = json.loads(line)
-    rows = events.setdefault(pk, [])
-    if len(rows) < 10:
-        rows.append([at, ip])
-data = dict(events=events, at=int(time.time()))
-p = Path("/run/cube-summary/accounts.json")
-tmp = p.with_suffix(".new")
-tmp.write_text(json.dumps(data))
-os.chown(tmp, 0, p.parent.stat().st_gid)
-tmp.chmod(0o640)
-tmp.replace(p)
+def recent_logins(subject):
+    # Use the existing private directory bridge. No shell interpolation of user
+    # input, and no Docker or authentik audit permissions for the web process.
+    uid = str(UUID(subject))
+    output = subprocess.check_output(
+        [
+            "/usr/bin/docker", "compose", "-p", "auth", "exec", "-T",
+            "-e", "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=3000",
+            "postgresql", "sh", "-ec",
+            'exec psql -X -qAt -v ON_ERROR_STOP=1 -v subject="$1" '
+            '-U "$POSTGRES_USER" -d "$POSTGRES_DB"',
+            "recent-logins", uid,
+        ],
+        input=QUERY, text=True, timeout=6,
+    )
+    return [json.loads(line) for line in output.splitlines()]

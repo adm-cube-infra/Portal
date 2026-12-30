@@ -24,7 +24,7 @@
     entries(obj)
       .map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`)
       .join("");
-  const date = (t) => (t ? new Date(t * 1000).toLocaleString() : "—");
+  const date = (t) => (t ? new Date(t * 1000).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) : "—");
   let serial = 0,
     writing = false;
   dialog.oncancel = (e) => {
@@ -45,8 +45,8 @@
     );
     if (state.bindingOwner) users[state.bindingOwner] = state.emailTargets[state.bindingOwner];
     users[state.actorId] = state.username;
-    dialog.innerHTML = `<div class="link-line"><h2>身份关联</h2><button id="link-exit">关闭</button></div>
-    <div class="link-line"><select id="link-user" aria-label="Cube ID">${options(Object.fromEntries(entries(users).map(([key, username]) => [key, userLabel(key) || username])))}</select><select id="link-app" aria-label="应用">${options(apps)}</select><button id="link-events">操作记录</button></div><section id="link-results" aria-live="polite"></section>`;
+    dialog.innerHTML = `<div class="dialog-head"><h2>身份关联</h2><button id="link-exit">关闭</button></div>
+    <div class="dialog-body"><div class="link-line"><select id="link-user" aria-label="Cube ID">${options(Object.fromEntries(entries(users).map(([key, username]) => [key, userLabel(key) || username])))}</select><select id="link-app" aria-label="应用">${options(apps)}</select><button id="link-events">操作记录</button></div><section id="link-results" aria-live="polite"></section></div>`;
     const who = $("#link-user"),
       service = $("#link-app"),
       box = $("#link-results");
@@ -148,7 +148,7 @@
                 box.innerHTML =
                   head +
                   items(preview.plan) +
-                  `<p>${note}</p><label>输入 Cube ID <strong>${esc(name)}</strong> 确认 <input autocomplete="off"></label><small>提交前将再次核对账号状态。</small><div class="link-line"><button>取消</button><button disabled>${verbs[op]}</button></div><p role="alert"></p>`;
+                  `<p>${note}</p><label>输入 Cube ID <strong>${esc(name)}</strong> 确认 <input autocomplete="off"></label><div class="link-line"><button>取消</button><button disabled>${verbs[op]}</button></div><p role="alert"></p>`;
                 const input = box.querySelector("input"),
                   [cancel, submit] = box.querySelectorAll("button");
                 cancel.onclick = () => show();

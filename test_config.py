@@ -101,6 +101,13 @@ class ConfigTest(unittest.TestCase):
         self.render(False)
         self.assertFalse(self.target.exists())
 
+    def test_footer_text(self):
+        self.data["footer_text"] = "项目 <A> & $LAB"
+        self.render()
+        html = (self.target / "policy/index.html").read_text()
+        self.assertIn("项目 &lt;A&gt; &amp; $LAB", html)
+        self.assertNotIn("项目 <A>", html)
+
     def test_output(self):
         self.render()
         self.assertEqual(self.target.stat().st_mode & 0o077, 0)

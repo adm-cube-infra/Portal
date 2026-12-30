@@ -83,3 +83,50 @@
     apply(mode);
   });
 })();
+
+// Anchor the server clock to the response, independent of device clock skew.
+(() => {
+  let anchor, timer;
+  const server = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  const pad = n => String(n).padStart(2, "0");
+  function localStamp(d) {
+    const offset = -d.getTimezoneOffset();
+    const mins = Math.abs(offset) % 60;
+    const zone = "UTC" + (offset < 0 ? "−" : "+") + Math.floor(Math.abs(offset) / 60) +
+      (mins ? ":" + pad(mins) : "");
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+      " " + [d.getHours(), d.getMinutes(), d.getSeconds()].map(pad).join(":") + " " + zone;
+  }
+  function tick() {
+    clearTimeout(timer);
+    const clock = document.querySelector(".site-foot .server-clock");
+    if (!clock || document.hidden) return;
+    const now = new Date();
+    const local = document.querySelector(".site-foot .local-clock");
+    const remote = anchor === undefined ? null : anchor + performance.now();
+    const value = remote === null ? "—" : server.format(remote);
+    clock.textContent = "服务器 " + value + " CST (UTC+8)";
+    local.textContent = "本地 " + localStamp(now);
+    // Wake when either clock rolls over, even if network latency placed
+    // the two second boundaries a few milliseconds apart.
+    const next = 1000 - Math.max(now.getMilliseconds(), remote % 1000);
+    timer = setTimeout(tick, Math.ceil(next) + 2);
+  }
+  function sync(ms) {
+    if (Number(ms) > 0) anchor = Number(ms) - performance.now();
+    tick();
+  }
+  window.cubeClockResponse = response => sync(response.headers.get("X-Cube-Time"));
+  document.addEventListener("DOMContentLoaded", () => {
+    const ms = Number(document.querySelector(".server-clock")?.dataset.epoch);
+    const navigation = performance.getEntriesByType("navigation")[0];
+    if (ms > 0 && !anchor) anchor = ms - (navigation?.responseStart || performance.now());
+    tick();
+  });
+  document.addEventListener("visibilitychange", tick);
+  window.addEventListener("pageshow", tick);
+  window.addEventListener("pagehide", () => clearTimeout(timer));
+})();

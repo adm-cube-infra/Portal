@@ -7,6 +7,11 @@ sys.path.insert(0, "/usr/local/lib/cube-policy")
 import engine as e
 
 data = json.loads(sys.stdin.buffer.readline(8192))
+if data.get("action") == "recent-logins":
+    from summary import recent_logins
+
+    print(json.dumps({"events": recent_logins(data["subject"])}))
+    sys.exit()
 data["pinned"] = e.OWNER
 data["protected_groups"] = [e.TARGETS[k] for k in e.PROTECTED]
 if data.get("action") == "sync-native":

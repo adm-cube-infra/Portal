@@ -1,6 +1,7 @@
 """Render a private, self-contained deployment tree without editing the checkout."""
 
 import argparse
+import html
 from uuid import UUID
 import ipaddress
 import json
@@ -345,6 +346,7 @@ def generate(cfg):
             ":2222": ":" + str(p["tunnel_port"]),
         },
     )
+    edit("policy/personal.py", {"cloudflare-access-test": word(cf["client_id"])})
     if cf["audience"]:
         write("native-admin.json", json.dumps(dict(aud=cf["audience"])))
     if cf["token_file"]:
@@ -373,6 +375,7 @@ def generate(cfg):
     smtp["password"] = secret(smtp.pop("password_file"))
     check(not smtp["user"] or smtp["password"], "smtp.password_file")
     write("credentials/smtp", json.dumps(smtp))
+    edit("policy/index.html", {"<!--site-footer-->": html.escape(cfg["footer_text"].strip())})
     for key, out in {
         "client_secret": "portal",
         "api_token": "config",
@@ -407,6 +410,8 @@ def main():
         parser.error("choose a new output directory")
     try:
         cfg = read(args.config)
+        if isinstance(cfg, dict):
+            cfg.setdefault("footer_text", "")
         if isinstance(cfg, dict) and isinstance(cfg.get("site"), dict):
             cfg["site"].setdefault("transport","ip")
         if isinstance(cfg, dict) and isinstance(cfg.get("portal"), dict):

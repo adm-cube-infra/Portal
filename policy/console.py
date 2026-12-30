@@ -292,6 +292,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Cube-Time", str(time.time_ns() // 1000000))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -317,10 +318,57 @@ class Handler(BaseHTTPRequestHandler):
             print("Portal error", type(exc).__name__, flush=True)
             return self.reply(503, {})
 
+    def my_avatar(self):
+        # A simple text POST keeps the subject out of URLs. Only this read
+        # permits credentialed requests from a registered application origin.
+        host, origin = self.headers.get("Host"), self.headers.get("Origin")
+        if (host not in sites or not origin or not self.headers.get("Cookie")
+                or self.headers.get_content_type() != "text/plain"
+                or self.headers.get("Content-Length") != "36"):
+            raise PermissionError
+        external = domains[1] and host == "portal" + suffix + "." + domains[1]
+        cfg = e.read()
+        app = next((a for a in e.WEB.values()
+                    if a.get("kind") in ("ai", "usage") and a.get("phase") == "active"
+                    and (not external or a.get("published"))
+                    and a.get("publicOrigin" if external else "origin") == origin), None)
+        if not app:
+            raise PermissionError
+        actor, _ = portal_oidc.actor(self.headers["Cookie"], host, get)
+        if (self.rfile.read(36) != actor["uuid"].encode() or not actor["is_active"]
+                or not e.managed_user(actor) or actor["type"] != "internal"):
+            raise PermissionError
+        rights = e.evaluate(cfg, e.identity(actor))
+        if (not rights["iam"]["value"] or not rights[app["id"]]["value"]
+                or (external and (not panel_allowed(cfg, rights)
+                                  or not rights[app["external"]]["value"]))):
+            raise PermissionError
+        body = lifecycle.avatar(actor["uuid"]).encode("ascii")
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Access-Control-Allow-Credentials", "true")
+        self.send_header("Vary", "Origin")
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         global binding_writing, binding_revision, binding_target
         owns_binding = False
         try:
+            if self.path == "/cube-login-device":
+                host = self.headers.get("Host")
+                size = int(self.headers.get("Content-Length", "0"))
+                if (host not in {"id" + suffix + "." + d for d in domains if d}
+                        or self.headers.get("Origin") != "https://" + host
+                        or self.headers.get("Content-Type") != "application/json"
+                        or not 0 < size <= 1024):
+                    raise PermissionError()
+                personal.record_device(self.headers, json.loads(self.rfile.read(size)),
+                                       host == "id" + suffix + "." + (domains[1] or ""), get)
+                return self.reply(200, {})
             if (
                 self.path == "/join/register"
                 and self.headers.get("Host") == "portal" + suffix + "." + domains[0]
@@ -364,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
                         lambda: roster(include_owner=True, include_archive=True),
                     ),
                 )
+            if self.path == "/cube-sessions/api/my-avatar":
+                return self.my_avatar()
             cookie = self.headers.get("Cookie", "")
             if (
                 self.headers.get("Host") not in sites
@@ -395,6 +445,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("请求过大")
             data = json.loads(self.rfile.read(size))
             route = self.path.removeprefix("/cube-sessions/api/")
+            if route == "session-check":
+                return self.reply(200, dict(actorId=actor["uuid"]))
             if route == "bindings-status" or (
                 route == "bindings"
                 and data.get("op") in ("bind", "freeze", "release", "restore")
@@ -419,15 +471,13 @@ class Handler(BaseHTTPRequestHandler):
                         cookie,
                         get,
                         data,
-                        external,
-                        self.headers.get("X-Cube-Client-IP"),
                     ),
                 )
             if route in {"ssh-sessions", "close-node"}:
                 return self.reply(
                     200, personal.handle(route, data, actor, get, e.read())
                 )
-            if route in {"profile", "usage", "linked-account", "add-key", "revoke-key", "close-session"}:
+            if route in {"profile", "recent-logins", "usage", "linked-account", "add-key", "revoke-key", "close-session"}:
                 with lifecycle.key_lock if route == "add-key" else nullcontext():
                     result = personal.handle(route, data, actor, get, e.read())
                 return self.reply(200, result)
@@ -526,7 +576,9 @@ class Handler(BaseHTTPRequestHandler):
                                     title=app["title"],
                                     allowed=allowed,
                                     host=app.get("host"),
-                                    node=app["id"],
+                                    node=app["id"], kind=app.get("kind"),
+                                    origin=app.get("origin"),
+                                    publicOrigin=app.get("publicOrigin") if app.get("published") and mine[app["external"]]["value"] else None,
                                     lan=personal.lan_address(app["id"]),
                                     wan=external.get(app["id"]),
                                     wanStatus=external_status.get(app["id"]),
@@ -538,6 +590,7 @@ class Handler(BaseHTTPRequestHandler):
                         200,
                         dict(
                             personal=apps,
+                            actorId=uid,
                             name=u.get("name") or u["username"],
                             avatar=lifecycle.avatar(uid),
                             nodeLabels={
@@ -551,6 +604,11 @@ class Handler(BaseHTTPRequestHandler):
                             iam=mine["iam"]["value"],
                         ),
                     )
+                if route == "receipt-history":
+                    if not root:
+                        raise PermissionError()
+                    result = ops.history(data.get("page", 1), data.get("size", 20), data.get("before"))
+                    return self.reply(200, dict(result, effective=rollout.watermark()))
                 if route == "sync-status":
                     progress = rollout.status(current)
                     progress["mine"] = next(
@@ -561,8 +619,6 @@ class Handler(BaseHTTPRequestHandler):
                         ),
                         0,
                     )
-                    if root:
-                        progress["history"] = ops.records()
                     return self.reply(200, progress)
                 names = {} if route in {"state", "note", "export-directory"} else None
                 people = roster(include_archive=root, names=names)
@@ -592,10 +648,7 @@ class Handler(BaseHTTPRequestHandler):
                     email_targets[e.OWNER] = roster(include_owner=True)[e.OWNER]
                 if route == "email-code":
                     target = data["target"]
-                    if target not in email_targets and (
-                        not target.startswith("new:")
-                        or not e.valid_username(target[4:])
-                    ):
+                    if target not in email_targets:
                         raise PermissionError()
                     address = mailbox_verify.address(data["email"])
                     if any(
@@ -744,6 +797,7 @@ class Handler(BaseHTTPRequestHandler):
                             ownerActive=email_targets.get(e.OWNER,{}).get("is_active") if root else None,
                             bindingApps=e.BINDINGS if root else {},
                             actorId=uid,
+                            avatar=lifecycle.avatar(uid),
                             username=u["username"],
                             locked=sorted(e.PROTECTED | set(e.SAFETY))
                             if not root

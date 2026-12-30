@@ -6,6 +6,16 @@
 
 Portal 与 Compute 的 config.yaml 使用相同的 `site.transport`。新示例为 `dns`，计算节点和管理机用内网域名连接。选 `ip` 时，SSH、节点上报和业务退出使用已配置的管理 IP 或登记的节点 IP，旧配置缺省按 ip 处理。认证、门户、LDAPS 和业务站点仍使用证书覆盖的域名。独立 Web 的 SSH 目标由 web_trust 单独指定。切换后须重新渲染、安装并刷新主机密钥条目，详见 [Portal 网络维护](https://github.com/adm-cube-infra/Portal/blob/main/Deploy.md)。
 
+## 页脚文字
+
+在本站的 `config.yaml` 顶层设置以下可选字段。留空时右侧只显示双时钟。重新生成并部署配置后生效。
+
+```yaml
+footer_text: "实验室计算平台"
+```
+
+服务器时钟显示北京时间，本地时钟取浏览器设备的时间和 UTC 偏移。两者都显示日期，页面每秒更新，无需轮询服务器。
+
 ## 1. 准备管理平台
 
 先确认独立维护账号可登录，核对本地用户、UID/GID，特别是 akadmin 预留的 21030 和 Cube 管理组。已有目录、定制 LDAP 授权、非空 SSSD 配置、已有 NSS 数据库或同名账号需要先人工核对。保留原生认证的启动令牌。让 Portal 域名解析到 M，并核对 web.crt 覆盖该域名。配置文件中的 `portal.recovery_user` 要对应管理机本地应急账号，`portal.admin_email` 和 SMTP 使用可收发信的地址，密码文件提供绝对路径。保留默认端口、目录、OIDC 标识和 LDAP DN。
@@ -75,7 +85,7 @@ systemctl enable --now cube-inbox.service
 systemctl is-active cube-inbox.service
 ```
 
-安装后先完成第 2 至 4 节。第 5 节说明如何选择未占用的用户名、生成测试邮箱并读取验证码。收件箱仅在内存保留最近一次验证码，读取即删除。转正式环境时先改用实际 SMTP、重新生成并安装 `credentials/smtp`、重启 cube-policy，再执行 `systemctl disable --now cube-inbox`。
+安装后先完成第 2 至 4 节。第 5 节说明如何选择未占用的用户名、生成测试邮箱，并在修改邮箱时读取验证码。收件箱仅在内存保留最近一次验证码，读取即删除。转正式环境时先改用实际 SMTP、重新生成并安装 `credentials/smtp`、重启 cube-policy，再执行 `systemctl disable --now cube-inbox`。
 
 ## 2. 在用节点与数据库
 
@@ -402,7 +412,7 @@ journalctl -u cube-policy -u cube-enroll -u cube-roles --no-pager -n 30
 
 使用隔离收件箱验收时，在 M 的同一个 root 终端执行以下两步。正式环境请使用未被占用的用户名和成员实际可收信的邮箱。
 
-1. 生成一组测试值。在门户用户管理中新建用户，分别填入输出的用户名和邮箱，确认列表中没有同名 Cube ID，再点击“发送验证码”。
+1. 生成一组测试值。在门户用户管理中新建用户，填入输出的用户名和邮箱。管理员核对邮箱后，手工填写 12 至 128 位初始密码或点击“随机生成”获取 24 位密码。初始密码明文显示，请在提交前妥善交付。创建时检查邮箱格式和唯一性，无需验证码。
 
 ```bash
 test_user=$(python3 - <<'PYNAME'
@@ -421,10 +431,10 @@ test_email="$test_user@campus.test"
 printf '用户名 %s\n邮箱 %s\n' "$test_user" "$test_email"
 ```
 
-2. 收到发送成功提示后，在原终端读取验证码。填回网页，设置初始密码并提交。验证码只可读取一次。
+2. 新建账号提交后，等待策略生效。要验收修改邮箱流程，可在“修改邮箱”中填写另一个未占用的测试地址（将原邮箱中的 `@campus.test` 替换为 `-updated@campus.test`），点击“发送验证码”。收到发送成功提示后，在原终端读取验证码并填回网页提交。验证码只可读取一次。
 
 ```bash
-python3 /root/lab/src/Portal/lab/read-code.py "$test_email"
+python3 /root/lab/src/Portal/lab/read-code.py "$test_user-updated@campus.test"
 ```
 
 检查策略进度到“已生效”，再使用独立浏览器验证普通账号只能访问授权应用。若卡在同步中，查看回执指向的节点和服务，核对证书、时间与 DNS，再看对应服务日志。
@@ -618,7 +628,7 @@ nginx -t && systemctl reload nginx
 
 在授权表单中核对目标节点的「SSH 登录」和「外网访问模式」。禁止外网访问会阻止所有账号从外网连接。跟随使用权限时沿用 SSH 登录授权，独立授权时还需允许「外网访问」。IAM 超级管理员继承两个权限，仍受全局强制拒绝、外网模式和节点启用状态限制。账号还需要有效计算身份。授予权限不会自动发布入口。
 
-「连接配置」只对具备两项有效权限、已配置外网域名且入口已就绪的节点提供外网地址、cloudflared 命令和 VS Code 配置。超级管理员可以在自己有 SSH 登录权限的节点下查看未开通或未就绪的提示。排查时按以下顺序核对。
+「连接配置」只对具备两项有效权限、已配置外网域名且入口已就绪的节点提供外网地址、浏览器连接、cloudflared 命令和 VS Code 配置。新建的计算节点 Access 应用使用 SSH 类型。管理节点和已有的 SSH 应用需在 Cloudflare Access 中为同一公网域名开启浏览器渲染并选择 SSH，保留原有 Allow 规则、身份源和 Tunnel 路由。浏览器通过 Access 后仍需登录节点。超级管理员可以在自己有 SSH 登录权限的节点下查看未开通或未就绪的提示。排查时按以下顺序核对。
 
 1. 在 M 核对 `/etc/cube-policy/domains.env` 中的 `CUBE_EXTERNAL_DOMAIN` 和 `CUBE_HOST_SUFFIX`。检查生成的节点域名与实际公网路由一致。
 2. 管理节点由管理员手工发布。门户检查 `/etc/ssh/cube-external.conf` 存在且 `systemctl is-active cube-external.service` 返回 `active`。此检查只能确认本机服务，无法发现单独删除的 Cloudflare 路由或 DNS。若只保留 Web 外网访问，停用该 SSH 专用单元。

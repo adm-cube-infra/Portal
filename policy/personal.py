@@ -2,6 +2,7 @@
 
 import threading, ipaddress, socket
 import http.client
+import pwd
 import base64, hashlib, hmac, json, os, re, psycopg, subprocess, time, uuid
 from contextlib import closing, nullcontext
 from pathlib import Path
@@ -149,6 +150,8 @@ def node_api(header, data, get, roster):
 
 
 def handle(route, data, actor, get, config):
+    if route == "recent-logins" and data != {}:
+        raise PermissionError
     admin = actor["is_superuser"]
     me = get(f"users/{actor['pk']}/")
     own = data.get("subject", me["uuid"]) == me["uuid"]
@@ -187,6 +190,10 @@ def handle(route, data, actor, get, config):
     hosts = {n: ip for n, ip in e.NODES.items() if rights["ssh_" + n]["value"]}
     if own and not (hosts or rights["iam"]["value"]):
         raise PermissionError
+    if route == "recent-logins":
+        from lifecycle import directory
+
+        return directory({"action": "recent-logins", "subject": me["uuid"]})
     manage = route in {"ssh-sessions", "close-node", "close-session"}
     if manage and not own and not admin and e.admin_reserved(config, subject):
         raise PermissionError
@@ -256,6 +263,14 @@ def handle(route, data, actor, get, config):
             return dict(
                 username=u["username"],
                 nodes=sorted(compute),
+                history=[
+                    dict(node=node, **json.loads(detail))
+                    for node, detail in db.execute(
+                        "select node,detail from logins where subject=%s and node=ANY(%s) "
+                        "order by at desc, node, id limit 30",
+                        (subject, sorted(compute)),
+                    )
+                ] if own and compute else [],
                 info={n: v for n, v in info.items() if n in compute},
                 results=rows(
                     "select node,kind,item,at,result from commands where subject=%s and node!='m' and kind in ('session','all') order by at desc limit 12"
@@ -343,6 +358,11 @@ def handle(route, data, actor, get, config):
                 ],
             )
         if own:
+            if "m" in hosts:
+                try:
+                    response["managementUid"] = pwd.getpwnam(u["username"]).pw_uid
+                except (KeyError, OSError):
+                    pass
             response["lan"] = {n: lan_address(n) for n in hosts}
             response["external"], response["externalStatus"] = external_ssh(rights, db=db)
             response["rights"] = [
@@ -360,22 +380,6 @@ def handle(route, data, actor, get, config):
                 if a.get("kind") == "usage" and a.get("phase") == "active"
                 and rights.get(k, {}).get("value")
             ]
-            response["history"] = [
-                dict(node=x["node"], **json.loads(x["detail"]))
-                for x in rows(
-                    "select node,detail from logins where subject=%s and node!='m' order by at desc limit 30"
-                )
-                if x["node"] in hosts
-            ]
-            try:
-                snapshot = json.loads(
-                    Path("/run/cube-summary/accounts.json").read_text()
-                )
-                if 0 <= time.time() - snapshot["at"] < 180:
-                    response["updated"] = snapshot["at"]
-                    response["events"] = snapshot["events"].get(str(u["pk"]), [])
-            except (OSError, ValueError):
-                pass
         return response
 
 
@@ -467,7 +471,76 @@ def node_host(node, domain):
     return name + os.getenv("CUBE_HOST_SUFFIX", "") + "." + domain
 
 
-def web_sessions(actor, current_sid, get, data, external=False, client_ip=None):
+def _agent_version(agent):
+    parts = []
+    for field in ("major", "minor", "patch", "patch_minor"):
+        value = (agent or {}).get(field)
+        if value is None or value == "":
+            break
+        parts.append(str(value))
+    return ".".join(parts)
+
+
+def record_device(headers, data, external, get):
+    """Only the authenticated browser can describe its own current sign-in."""
+    from datetime import datetime, timezone
+    cookie = headers.get("Cookie", "")
+    if not cookie.removeprefix("authentik_session=") or not isinstance(data, dict):
+        raise PermissionError()
+    page = 1
+    while True:
+        result = get(f"authenticated_sessions/?page_size=100&page={page}", cookie)
+        item = next((s for s in result["results"] if s["current"]), None)
+        if item:
+            break
+        if page >= result["pagination"]["total_pages"]:
+            raise PermissionError()
+        page += 1
+    pk = int(item["user"])
+    subject = str(uuid.UUID(get(f"users/{pk}/")["uuid"]))
+    sid = str(uuid.UUID(item["uuid"]))
+    expiry = datetime.fromisoformat(item["expires"])
+    if expiry <= datetime.now(timezone.utc):
+        raise PermissionError()
+    peer = ipaddress.ip_address(headers["X-Cube-Client-IP"])
+    addr = str(peer)
+    if external and peer.is_loopback:
+        forwarded = headers.get("X-Cube-Tunnel-IP")
+        addr = str(ipaddress.ip_address(forwarded)) if forwarded else None
+    client = data.get("client")
+    names = {"": "Cube ID", "portal": "Cube Portal", "cloudflare-access-test": "Cloudflare Access"}
+    app = (names.get(client) or e.WEB.get(client, {}).get("title")) if isinstance(client, str) else None
+    def version(name):
+        v = data.get(name)
+        return v if isinstance(v, str) and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}", v) else None
+    ua = item.get("user_agent") or {}
+    system = (ua.get("os") or {}).get("family")
+    platform = version("platform")
+    os_version = None
+    if system in ("Mac OS X", "macOS", "Android") and platform:
+        os_version = platform
+    elif system == "Windows" and platform:
+        # Chromium reports a Windows API contract number, not the product version.
+        major = int(platform.split(".")[0])
+        if major >= 13:
+            os_version = "11"
+        elif 1 <= major <= 10:
+            os_version = "10"
+    browser = ua.get("user_agent") or {}
+    full = version("browser")
+    if (browser.get("family") not in ("Chrome", "Edge", "Chromium", "HeadlessChrome", "Chrome Mobile")
+            or not full or full.split(".")[0] != str(browser.get("major"))):
+        full = None
+    with storage.connect() as db:
+        db.execute("DELETE FROM origins WHERE expires<=%s", (int(time.time()),))
+        db.execute(
+            "INSERT INTO origins(subject,sid,source,ip,expires,login_app,os_version,browser_version) "
+            "VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(subject,sid) DO NOTHING",
+            (subject, sid, "外网" if external else "内网", addr, int(expiry.timestamp()), app, os_version, full),
+        )
+
+
+def web_sessions(actor, current_sid, get, data):
     """Always derive identity and current session from the same browser cookie."""
     from portal_oidc import session_channel
     from datetime import datetime, timezone
@@ -538,8 +611,13 @@ def web_sessions(actor, current_sid, get, data, external=False, client_ip=None):
                 ip=None,
                 source=None,
                 browser=(ua.get("user_agent") or {}).get("family"),
+                browserVersion=_agent_version(ua.get("user_agent")),
+                osVersion=_agent_version(ua.get("os")),
                 os=(ua.get("os") or {}).get("family"),
                 device=(ua.get("device") or {}).get("family"),
+                brand=(ua.get("device") or {}).get("brand"),
+                model=(ua.get("device") or {}).get("model"),
+                userAgent=item.get("last_user_agent") or ua.get("string"),
                 last=item["last_used"],
                 expires=item["expires"],
             )
@@ -548,28 +626,16 @@ def web_sessions(actor, current_sid, get, data, external=False, client_ip=None):
         page += 1
     if sum(x["current"] for x in sessions.values()) != int(own):
         raise PermissionError()
-    # Only the authenticated browser can record its own most recent portal entry.
     with storage.connect() as db:
-        db.execute("DELETE FROM origins WHERE expires<=%s", (int(time.time()),))
-        if own and client_ip:
-            sid = next(k for k, v in sessions.items() if v["current"])
-            expiry = int(datetime.fromisoformat(sessions[sid]["expires"]).timestamp())
-            addr = str(ipaddress.ip_address(client_ip))
-            db.execute(
-                "INSERT INTO origins VALUES(%s,%s,%s,%s,%s) ON CONFLICT(subject,sid) DO UPDATE SET source=excluded.source,ip=excluded.ip,expires=excluded.expires",
-                (
-                    user["uuid"],
-                    sid,
-                    "外网" if external else "内网",
-                    None if addr == "192.0.2.229" else addr,
-                    expiry,
-                ),
-            )
-        for sid, source, addr in db.execute(
-            "SELECT sid, source, ip FROM origins WHERE subject=%s", (user["uuid"],)
+        for sid, source, addr, app, os_version, full in db.execute(
+            "SELECT sid,source,ip,login_app,os_version,browser_version FROM origins "
+            "WHERE subject=%s AND expires>%s", (user["uuid"], int(time.time()))
         ):
             if sid in sessions:
-                sessions[sid].update(source=source, ip=addr)
+                row = sessions[sid]
+                row.update(source=source, ip=addr, loginApp=app)
+                row["osVersion"] = os_version or row["osVersion"]
+                row["browserVersion"] = full or row["browserVersion"]
     target = data.get("end")
     if not target:
         return dict(

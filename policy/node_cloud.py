@@ -158,7 +158,7 @@ def reconcile(db, r):
         )
         data = dict(
             name="Cube SSH " + node.upper() + " Test",
-            type="self_hosted",
+            type="ssh",
             domain=host,
             destinations=[dict(type="public", uri=host)],
             allowed_idps=[provider],

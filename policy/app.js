@@ -32,6 +32,7 @@ async function request(route, body = {}, signal) {
     },
     body: JSON.stringify(body),
   });
+  window.cubeClockResponse?.(r);
   if (r.status === 401) {
     if (accountDialog?.open) {
       throw Object.assign(Error("登录已过期，请重新登录后再提交。"), {status:401});
@@ -79,7 +80,7 @@ function sshCommand(user, lan, ip, port = SSH_PORT) {
 }
 function connectionLines(lan, ip, wan, status) {
   return "<small>内网访问：" + internalLabel(lan, ip) + ":" + SSH_PORT + "</small>" +
-    (wan ? "<br><small>外网访问：" + esc(wan) + ":443 · cloudflared</small>" : "") +
+    (wan ? "<br><small>外网访问：" + esc(wan) + ':443 · <a href="https://' + esc(wan) + '/" target="_blank" rel="noopener noreferrer">浏览器连接 ↗</a></small>' : "") +
     (!wan && status ? "<br><small>" + esc(status) + "</small>" : "");
 }
 function personal() {
@@ -92,40 +93,28 @@ function personal() {
   $("#my-link").setAttribute("aria-current", "page");
   personalNav();
 
-  if (state.iam) loadWebSessions();
   loadProfile();
   $("main").hidden = true;
   $("#status").textContent = "";
   const mine = $("#mine");
   mine.hidden = false;
-  const cards = state.personal.filter(app => app.title !== "Cube IAM");
-  const iamLan = state.personal.find(app => app.title === "Cube IAM")?.lan;
-  if (state.iam) {
-    cards.push({ title: "Cube ID 账号设置", icon: "iam", lan: iamLan, caption: "个人资料、密码与登录方式", links: { "打开设置": "/if/user/settings" } });
-    if (state.nativeAdmin) {
-      cards.push({ title: "authentik 管理后台", icon: "m", lan: iamLan, caption: "身份源、认证流程与应用", links: { "管理 authentik": "/if/admin/" } });
-    }
+  const cards = state.personal.filter(app => app.node !== "iam");
+  if (state.iam && state.nativeAdmin) {
+    cards.push({ title: "authentik 管理后台", icon: "m", links: { "进入后台": "/if/admin/" } });
   }
-  const icons = {"Cube AI":"ai","Leaf · Overleaf":"leaf","Cube Usage":"usage","管理节点":"m","计算节点 1":"c1","计算节点 2":"c2"};
-  mine.innerHTML =
-    '<div class="hero"><div><h1>我的应用</h1><p>' +
-    esc(state.username) + " · " + cards.length + " 个入口</p></div>" +
-    $("#pattern").innerHTML + '</div><div class="app-grid">' +
-    cards.map(app => {
-      const icon = app.icon || icons[app.title];
-      const image = icon ? '<img class="app-icon" alt="" src="/static/cube/'+icon+'.svg">' : '<div class="tile-icon">'+cubeIcon(app.host?"server":"cube")+'</div>';
-      const caption=app.caption || app.allowed.join(" · ");
-      const actions=app.host ? connectionLines(app.lan,app.host,app.wan,app.wanStatus)+'<code>'+esc(sshCommand(state.username,app.lan,app.host))+'</code><button class="goto-ssh" data-section="connect">连接配置 ↗</button>' :
-        entries(app.links).map(([name,url])=>{
-          const host = new URL(url,location.href).hostname;
-          const label = app.lan?.name === host ? internalLabel(app.lan) : esc(host);
-          return '<small>'+label+'</small><a href="'+esc(url)+'">'+esc(name)+'</a>';
-        }).join(" ");
-      return '<section>'+image+'<h2>'+esc(app.title.replace("Leaf · ",""))+'</h2><p>'+esc(caption)+'</p>'+actions+'</section>';
-    }).join("")+"</div>";
-  mine.onclick = (e) => {
-    if (e.target.dataset.section) location.hash = e.target.dataset.section;
-  };
+  $("#app-count").textContent = cards.length + " 个应用";
+  $(".hero").append($("#pattern").content.cloneNode(true));
+  mine.innerHTML = '<div class="app-grid">' + cards.map(app => {
+    const icon = app.icon || (app.host ? (app.node === "m" ? "m" : "server") :
+      ({ai:"ai",overleaf:"leaf",usage:"usage",bmc:"server"})[app.kind]);
+    const image = icon && icon !== "server" ? '<img class="app-icon" alt="" src="/static/cube/'+icon+'.svg">' :
+      '<div class="tile-icon">'+cubeIcon(icon || "cube")+'</div>';
+    const actions = app.host
+      ? '<a class="goto-ssh" href="#connect/' + esc(app.node) + '">连接配置 →</a>'
+      : entries(app.links).map(([name,url])=>'<a target="_blank" rel="noopener" href="'+esc(url)+'">'+esc(name)+'</a>').join(" ") ||
+        '<small>当前网络无可用入口</small>';
+    return '<section>'+image+'<h2>'+esc(app.title.replace("Leaf · ",""))+'</h2>'+actions+'</section>';
+  }).join("")+"</div>";
   showPersonal();
 }
 function locked(key) {
@@ -170,7 +159,7 @@ function application(app) {
     (app.lan || app.host ? "<small>" + internalLabel(app.lan,app.host) + "</small>" : "") +
     "</h4>" +
     (app.hint && app.id !== "iam" ? "<p>" + esc(app.hint) + "</p>" : "") +
-    (!state.delegated && app.id === "iam" ? "<p>超级管理员继承全部应用、节点和 authentik 原生后台权限，可继续授予超级管理员。外网 SSH 还需开通入口，并受外网模式与全局策略限制。</p>" : "") +
+    (!state.delegated && app.id === "iam" ? "<p>超级管理员继承全部应用、节点与原生后台权限，可继续授权。</p>" : "") +
     (!state.delegated && app.id === "ai" ? "<p>超级管理员可管理 Cube AI 系统设置与密钥。</p>" : "") +
     modeField(app) +
     rows(
@@ -198,16 +187,17 @@ async function load(message = "") {
       personal: location.pathname === "/" && !new URLSearchParams(location.search).has("node"),
     });
     $("#module-open").hidden = $("#bindings-open").hidden = Boolean(state.personal || state.delegated);
-    $("#cert-open").hidden = Boolean(state.personal || state.delegated);
+    $("#history-open").hidden = $("#cert-open").hidden = Boolean(state.personal || state.delegated);
     if (!$("#cert-open").hidden && location.hash === "#certificates") $("#cert-open").click();
+    paintAvatar();
     if (state.personal) return personal();
     monitor();
-    document.title = "角色与策略 · Cube ID";
+    document.title = "授权管理 · Cube ID";
     if (state.delegated) kind = "users";
     $("#manage-link").hidden = false;
     $("#manage-link").setAttribute("aria-current", "page");
     $("#rev").textContent =
-      "版本 " + state.config.revision + " · 上次由 " + state.config.actor + " 保存 · 当前登录 " + state.username;
+      "上次由 " + state.config.actor + " 保存";
     $("#status").textContent = message;
     select(id);
     $("main").hidden = false;
@@ -227,6 +217,7 @@ async function load(message = "") {
   }
 }
 function select(key) {
+  previewOpen.clear();
   profileSeq++;
   $("#tools").replaceChildren();
   $("#subject-title").replaceChildren();
@@ -390,6 +381,7 @@ function select(key) {
   if ($("#name"))
     $("#name").oninput = () => {
       edit.name = $("#name").value;
+      saveContext();
       simulate();
     };
   $("#editor").innerHTML =
@@ -430,7 +422,7 @@ function select(key) {
 }
 let selectedApp = "",
   allPreview = false,
-  previewKeys = new Set();
+  previewOpen = new Map();
 function toggleTool(which, button) {
   const open = !!button && button.getAttribute("aria-pressed") !== "true";
   for (const b of document.querySelectorAll("#tools button"))
@@ -440,6 +432,15 @@ function toggleTool(which, button) {
   $("#editor").hidden = $("footer").hidden = $("#result").hidden = open;
   $(".layout").classList.toggle("tool-open", open);
   return open;
+}
+$("#toggle-admin-actions").onclick = function () {
+  this.setAttribute("aria-expanded", String(this.getAttribute("aria-expanded") !== "true"));
+};
+function saveContext() {
+  const who = kind === "global" ? "全局默认" : kind === "roles"
+    ? "角色 " + (edit.name || "新建角色") : state.users[id].username;
+  const app = $("#mobile-app")?.selectedOptions[0]?.text;
+  $("#save-context").textContent = [who, app].filter(Boolean).join(" · ");
 }
 function setupApps() {
   const panes = Array.from(document.querySelectorAll("#editor [data-app]"));
@@ -453,9 +454,10 @@ function setupApps() {
       },
   );
   function choose(app) {
+    if (selectedApp !== app.id && allPreview) previewOpen.set("app:" + app.id, true);
     selectedApp = app.id;
     picker.value = app.id;
-    previewKeys = new Set(Object.keys(app.fields));
+    saveContext();
     for (const pane of panes) pane.hidden = pane.dataset.app !== app.id;
     for (const b of menu.children)
       b.setAttribute("aria-pressed", String(b.dataset.pick === app.id));
@@ -575,33 +577,50 @@ $("#preview").addEventListener("input",ev=>{
   }
   panel.querySelector(".empty").hidden=!!panel.querySelector("article:not([hidden])");
 });
+function previewRule(key, name, result) {
+  const cfg = kind === "global" ? edit : state.config;
+  const person = kind === "users" ? edit : state.config.users[target];
+  const label = value => labels(key)[+!value];
+  const lines = [["生效依据", result.source]];
+  if (key in cfg.force) lines.push(["全局强制", label(cfg.force[key])]);
+  if (target !== "sample") {
+    const direct = person?.rules?.[key];
+    lines.push(["个人设置", direct == null ? "继承" : label(direct)]);
+  }
+  if (key in cfg.defaults) lines.push(["全局默认", label(cfg.defaults[key])]);
+  const previous = simulation.previous?.[target]?.[key];
+  if (previous && previous.value !== result.value)
+    lines.unshift(["变更前", label(previous.value) + " · " + previous.source]);
+  const expanded = previewOpen.get("rule:" + key) ? " open" : "";
+  return `<details class="preview-rule" data-preview="rule:${esc(key)}"${expanded}>
+    <summary><span>${esc(name)}</span><b class="${result.value ? "yes" : "no"}">${label(result.value)}</b></summary>
+    <div class="preview-reason"><dl>${lines.map(([k,v]) =>
+      `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>${result.detail.map(t => "<p>" + esc(t) + "</p>").join("")}</div>
+  </details>`;
+}
+$("#preview").addEventListener("toggle", event => {
+  const node = event.target;
+  if (node.dataset.preview && node.isConnected)
+    previewOpen.set(node.dataset.preview, node.open);
+}, true);
 function preview() {
   if (!simulation) return;
-  const data =
-    target === "sample" ? simulation.example : simulation.effective[target];
-  const changes = entries(simulation.changed);
-  const names = { ...state.access, ...state.safety };
-  $("#preview").innerHTML =
-    impactPanel() +
-    entries(data || {})
-      .filter(([k]) => !locked(k) && (allPreview || previewKeys.has(k)))
-      .map(
-        ([k, x]) =>
-          '<details><summary><b class="' +
-          (x.value ? "yes" : "no") +
-          '">' +
-          labels(k)[+!x.value] +
-          "</b>" +
-          names[k] +
-          "<small>" +
-          esc(x.source) +
-          "</small></summary>" +
-          (x.detail.length
-            ? x.detail.map((t) => "<p>" + esc(t) + "</p>").join("")
-            : "<p>没有其他角色设置</p>") +
-          "</details>",
-      )
-      .join("");
+  const data = (target === "sample" ? simulation.example : simulation.effective[target]) || {};
+  const groups = [...state.apps, {id:"safety", title:"安全策略", fields:state.safety}];
+  const tree = groups.map(app => {
+    if (!allPreview && app.id !== selectedApp) return "";
+    const fields = entries(app.fields).filter(([k]) => !locked(k) && data[k]);
+    if (!fields.length) return "";
+    const rules = fields.map(([k, name]) => previewRule(k, name, data[k])).join("");
+    if (!allPreview) return '<h3 class="preview-title">' + esc(app.title) + '</h3>' + rules;
+    const enabled = fields.filter(([k]) => data[k].value).length;
+    const expanded = previewOpen.get("app:" + app.id) ?? (app.id === selectedApp);
+    const label = app.id === "safety" ? "开启" : "允许";
+    return `<details class="preview-group" data-preview="app:${esc(app.id)}"${expanded ? " open" : ""}>
+      <summary><strong>${esc(app.title)}</strong><span>${label} ${enabled}/${fields.length}</span></summary>
+      <div class="preview-branch">${rules}</div></details>`;
+  }).join("");
+  $("#preview").innerHTML = impactPanel() + tree;
 }
 function simulate() {
   if ($("#assigned")) {
@@ -638,7 +657,7 @@ function simulate() {
       $("#save").disabled = !dirty() || blocked;
       $("#hint").textContent = dirty()
         ? "将改变 " + entries(r.changed).length + " 个账号的生效值"
-        : "已保存状态";
+        : "";
     } catch (e) {
       if (n === seq) {
         $("#preview").textContent = e.message;
@@ -802,13 +821,24 @@ function accountControls() {
   area.append(toggle, remove);
   gate();
 }
+function randomInitialPassword() {
+  // 64 characters, so each masked random byte is an unbiased index.
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%_-";
+  let password;
+  do {
+    const bytes = crypto.getRandomValues(new Uint8Array(24));
+    password = Array.from(bytes, byte => alphabet[byte & 63]).join("");
+  } while (!/[A-Z]/.test(password) || !/[a-z]/.test(password) ||
+           !/[0-9]/.test(password) || !/[^a-zA-Z0-9]/.test(password));
+  return password;
+}
+
 function openAccount(action, key) {
   if (busy || (blocked && action!=="disable") || !discard()) return;
   if (dirty()) select(id);
   const person = action === "restore" ? state.archived[key] : state.users[key];
   const username = person?.username || state.emailTargets[key] || "";
   pendingAccount = { action, key, version: state.version, username };
-  const needsPassword = action === "create" || action === "restore";
   const create = action === "create";
   const listing = action === "list";
   accountForm.reset();
@@ -850,27 +880,37 @@ function openAccount(action, key) {
   if (create)
     fields.innerHTML =
       '<label>用户名<input name="username" required minlength="2" maxlength="31" pattern="(?![Cc][Uu][Bb][Ee][_\\-]|[Aa][Uu][Tt][Hh][Ee][Nn][Tt][Ii][Kk]-)[a-z][a-z0-9_\\-]{1,30}" placeholder="小写字母开头，仅用小写" title="2 至 31 位，小写字母开头，仅用小写，可含数字、短横线和下划线。保留 CUBE_、cube- 和 authentik- 前缀。" autocomplete="off"></label><label>名称（可选）<input name="name" maxlength="64" autocomplete="off"></label>';
-  if(create || action==="email"){
-    fields.insertAdjacentHTML("beforeend",'<label>Cube ID 邮箱<input type="email" name="email" required maxlength="254" autocomplete="off"></label><button type="button" id="send-email">发送验证码</button><label>邮箱验证码<input required name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code"></label>');
+  if (create || action === "email")
+    fields.insertAdjacentHTML("beforeend",'<label>Cube ID 邮箱<input type="email" name="email" required maxlength="254" autocomplete="off"></label>');
+  if (action === "email") {
+    fields.insertAdjacentHTML("beforeend",'<button type="button" id="send-email">发送验证码</button><label>邮箱验证码<input required name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code"></label>');
     const send=$("#send-email");
     send.onclick=async()=>{
       const inputs=accountForm.elements;
-      if((create&&!inputs.username.reportValidity())||!inputs.email.reportValidity())return;
+      if (!inputs.email.reportValidity()) return;
       send.disabled=true;
       try{
-        await request("email-code",{target:create?"new:"+inputs.username.value:key,email:inputs.email.value});
+        await request("email-code",{target:key,email:inputs.email.value});
         $("#account-error").textContent="已发送，有效期 10 分钟。";
       }catch(e){$("#account-error").textContent=e.message}
       finally{send.disabled=false}
     };
   }
-  if (needsPassword)
-    fields.insertAdjacentHTML(
-      "beforeend",
-      "<label>" +
-        (create ? "初始密码" : "新密码") +
-        '<input type="password" name="password" required minlength="12" maxlength="128" autocomplete="new-password" placeholder="至少 12 位"></label><label>确认密码<input type="password" required name="repeat" autocomplete="new-password"></label>',
-    );
+  if (create) {
+    fields.insertAdjacentHTML("beforeend",
+      '<label for="initial-password">初始密码</label>' +
+      '<div class="initial-password-row"><input id="initial-password" type="text" name="password" required minlength="12" maxlength="128" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="至少 12 位">' +
+      '<button type="button" id="generate-password">随机生成</button></div>');
+    $("#generate-password").onclick = () => {
+      const input = $("#initial-password");
+      input.value = randomInitialPassword();
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.select();
+    };
+  }
+  if (action === "restore")
+    fields.insertAdjacentHTML("beforeend",
+      '<label>新密码<input type="password" name="password" required minlength="12" maxlength="128" autocomplete="new-password" placeholder="至少 12 位"></label><label>确认密码<input type="password" required name="repeat" autocomplete="new-password"></label>');
   if (action === "archive")
     fields.innerHTML =
       '<label>确认用户名<input required name="confirm" autocomplete="off"></label>';
@@ -935,7 +975,7 @@ accountForm.onsubmit = async (event) => {
   }
   const { action, key, username, version } = pendingAccount;
   const values = Object.fromEntries(new FormData(accountForm));
-  if (values.password !== values.repeat) {
+  if (action === "restore" && values.password !== values.repeat) {
     $("#account-error").textContent = "两次输入的密码不一致。";
     return;
   }
@@ -1040,7 +1080,7 @@ async function monitor() {
       if (!dirty() && !accountDialog.open) {
         if (fresh.personal || fresh.delegated !== state.delegated) return location.reload();
         state = fresh;
-        $("#rev").textContent = "版本 " + state.config.revision + " · 上次由 " + state.config.actor + " 保存 · 当前登录 " + state.username;
+        $("#rev").textContent = "上次由 " + state.config.actor + " 保存";
         select(id);
       }
     }
@@ -1053,22 +1093,77 @@ async function monitor() {
       r.conditional ? r.cleanup.join("、")+" · 进程退出超时，后台继续清理"+(waiting.length?" · 另有待确认项":"") :
       r.rows.some(x=>x.result==="draining") ? "等待进程退出，满 60 秒后可有条件生效" :
       waiting.length ? (r.stage===4?"当前有":"还有")+waiting.length+" 项待确认" :
-      r.stage===4?"查看回执":"正在复核";
+      r.stage===4?"":"正在复核";
     const labels={conditional:"有条件生效 · 继续清理",draining:"等待进程退出",ok:"已确认",pending:"等待确认",failed:"失败，重试中",offline:"离线"};
     $("#receipts").innerHTML=r.rows.map(x=>'<div><span>'+esc(x.title)+'</span><small>'+ (x.revision?'v'+esc(x.revision)+' · ':'')+labels[x.result]+'</small></div>').join("");
-    const actions={policy:"策略",create:"创建",email:"邮箱",enable:"启用",disable:"禁用",archive:"归档",restore:"恢复",maintain:"进入维护",publish:"开通外网",unpublish:"撤下外网",register:"登记应用",bmcOrigin:"修改 BMC 内网入口",rename:"应用改名",remove:"移除应用"};
-    $("#operations").innerHTML=(r.history||[]).slice(0,8).map(x=>'<div><span>'+esc(x.actor)+' · '+(actions[x.action]||"配置变更")+' '+esc(x.subject)+'</span><small>'+esc(x.id.slice(0,8))+' · '+(x.phase==="cancelled"?"已取消":x.phase!=="saved"?"处理中":"v"+x.revision+(x.revision<=r.effective?(x.confirmed && x.confirmed!==x.revision?" 随 v"+x.confirmed+" 生效":x.conditional?" 有条件生效":" 已生效"):" 同步中"))+'</small></div>').join("");
     gate();
     if (wasBlocked && !blocked && edit && !simulation) simulate();
     if (blocked) delay=500;
-    if(!blocked && r.stage===4 && !r.conditional) delay=$("#delivery").open?4000:12000;
+    if(!blocked && r.stage===4 && !r.conditional) delay=$("#receipts").hidden?12000:4000;
   } catch(e) {
     $("#delivery-note").textContent="回执暂不可用，正在重试";
   } finally {
     if(token===pollId) progressTimer=setTimeout(monitor,delay);
   }
 }
-$("#delivery").ontoggle=()=>{if(state && !state.personal)monitor()};
+const historyDialog = $("#history-dialog");
+let historyPage = 1, historyBefore, historySeq = 0;
+async function loadHistory(page) {
+  const seq = ++historySeq;
+  const value = $("#history-size").value;
+  const size = value === "all" ? value : Number(value);
+  $("#history-prev").disabled = $("#history-next").disabled = true;
+  $("#history-count").textContent = "正在读取…";
+  $("#operations").replaceChildren();
+  try {
+    const r = await request("receipt-history", {page, size, before: historyBefore});
+    if (seq !== historySeq || !historyDialog.open) return;
+    historyBefore = r.before;
+    historyPage = r.page;
+    const actions={policy:"策略",create:"创建",email:"邮箱",enable:"启用",disable:"禁用",archive:"归档",restore:"恢复",maintain:"进入维护",publish:"开通外网",unpublish:"撤下外网",register:"登记应用",bmcOrigin:"修改 BMC 内网入口",rename:"应用改名",remove:"移除应用"};
+    const historyRows = (r.history || []).map(x => {
+      const revision = "v" + x.revision;
+      const status = x.phase === "cancelled" ? "已取消"
+        : x.phase !== "saved" ? "处理中"
+        : x.revision > r.effective ? revision + " 同步中"
+        : x.confirmed && x.confirmed !== x.revision ? revision + " 随 v" + x.confirmed + " 生效"
+        : revision + (x.conditional ? " 有条件生效" : " 已生效");
+      const title = [x.actor, actions[x.action] || "配置变更", x.subject].filter(Boolean).join(" · ");
+      return '<div class="record"><div><strong>' + esc(title) + '</strong><small>' +
+        esc(stamp(x.updated * 1e6)) + ' · ' + esc(x.id.slice(0,8)) +
+        '</small></div><span>' + esc(status) + '</span></div>';
+    }).join("") || "<p>暂无历史回执</p>";
+    $("#operations").innerHTML = historyRows;
+    $("#history-count").textContent = `共 ${r.total} 条 · 第 ${r.page} / ${r.pages} 页`;
+    $("#history-prev").disabled = r.page <= 1;
+    $("#history-next").disabled = r.page >= r.pages;
+    historyDialog.querySelector(".dialog-body").scrollTop = 0;
+  } catch (error) {
+    if (seq !== historySeq) return;
+    $("#history-count").textContent = error.message;
+    const retry = document.createElement("button");
+    retry.textContent = "重新读取";
+    retry.onclick = () => loadHistory(page);
+    $("#operations").replaceChildren(retry);
+  }
+}
+$("#history-open").onclick = () => {
+  historyBefore = undefined;
+  $("#history-size").value = "20";
+  historyDialog.showModal();
+  loadHistory(1);
+};
+$("#history-size").onchange = () => loadHistory(1);
+$("#history-prev").onclick = () => loadHistory(historyPage - 1);
+$("#history-next").onclick = () => loadHistory(historyPage + 1);
+$("#history-dialog .dialog-head button").onclick = () => historyDialog.close();
+historyDialog.onclose = () => { ++historySeq; $("#operations").replaceChildren(); };
+$("#delivery-toggle").onclick = function () {
+  const receipts = $("#receipts");
+  receipts.hidden = !receipts.hidden;
+  this.setAttribute("aria-expanded", String(!receipts.hidden));
+  if (state && !state.personal) monitor();
+};
 load();
 
 const notes = $("#notes");
@@ -1300,26 +1395,43 @@ $("#node-cards").onclick=e=>{
   const actions={bmcOrigin:"修改内网入口",rekey:"轮换接入密钥",scope:"管理范围",enable:"启用",disable:"停用",maintain:"维护",rename:"改名",remove:"永久注销",credentials:"手动接入配置",toolkit:"下载 config.yaml",cancel:"取消接入",detach:"强制解除"};
   let catalog, writing=false, timer, pendingDevice, secretTimer;
   const radius=$("#radius-config"), key=$("#radius-secret");
+  const manual=$("#manual-config"), config=$("#module-config");
+  const manualStatus=$("#manual-status");
+  let generation=0;
   function conceal(){
+    generation++;
     clearTimeout(secretTimer);
+    manual.hidden=true;
+    manualStatus.textContent="";
+    $("#radius-fields").replaceChildren();
+    $("#radius-device").textContent="";
+    config.textContent="";
+    config.hidden=true;
+    $("#module-panel").append(manual);
     key.value="";
     key.type="password";
     $("#radius-show").textContent="显示";
     radius.hidden=true;
     $("#radius-enable").onclick=null;
   }
-  $("#radius-close").onclick=conceal;
+  $("#manual-close").onclick=()=>{
+    const trigger=manual.parentElement.querySelector('[data-act="credentials"]');
+    conceal();
+    trigger?.focus({preventScroll:true});
+  };
+  $("#module-list-query").addEventListener("input",conceal);
+  window.addEventListener("pagehide",conceal);
   $("#radius-show").onclick=()=>{
     key.type=key.type==="password"?"text":"password";
     $("#radius-show").textContent=key.type==="password"?"显示":"隐藏";
   };
   $("#radius-copy").onclick=async()=>{
-    try{await navigator.clipboard.writeText(key.value);notice("密钥已复制")}
-    catch{notice("无法访问剪贴板，请显示后手动复制")}
+    const round=generation;
+    try{await navigator.clipboard.writeText(key.value);if(round===generation)manualStatus.textContent="密钥已复制"}
+    catch{if(round===generation)manualStatus.textContent="无法访问剪贴板，请显示后手动复制"}
   };
-  function showRadius(result,instance){
-    const item=catalog.items.find(x=>x.instance===instance);
-    $("#radius-device").textContent=item.title+" · "+result.ip;
+  function showRadius(result,item){
+    $("#radius-device").textContent=result.ip;
     const rows=[["实例 UUID",result.instance],["认证方式","RADIUS"],["服务器地址",result.server],["UDP 端口",String(result.port)],
       ...(result.operator?[["操作员",result.operator]]:[]),
       ["管理员",result.administrator],["KVM / VMedia","所有 RADIUS 用户共用设备开关"]];
@@ -1328,10 +1440,8 @@ $("#node-cards").onclick=e=>{
     key.value=result.secret;
     const enable=$("#radius-enable");
     enable.hidden=item.phase!=="ready";
-    enable.onclick=()=>write({op:"enable",instance});
+    enable.onclick=()=>write({op:"enable",instance:item.instance});
     radius.hidden=false;
-    radius.scrollIntoView({block:"nearest"});
-    secretTimer=setTimeout(conceal,120000);
   }
   const notice=msg=>$("#module-notice").textContent=msg;
   function fields(){
@@ -1344,6 +1454,7 @@ $("#node-cards").onclick=e=>{
   form.elements.kind.onchange=()=>{conceal();fields()};
   const panels=dialog.querySelectorAll(".module-buttons > [aria-controls]");
   function selectPanel(button){
+    conceal();
     const compute=button.id==="module-compute";
     for(const option of panels){
       option.setAttribute("aria-pressed",String(option===button));
@@ -1372,6 +1483,7 @@ $("#node-cards").onclick=e=>{
       function summary(row,state){
         return '<section data-instance-row="'+esc(row.instance)+'"><div class="bar"><strong>'+esc(row.title)+'</strong><span>'+state+'</span></div><p>'+esc(row.origin||row.id)+'</p>'+uuidLine(row.instance)+'</section>';
       }
+      conceal();
       list.innerHTML=catalog.infrastructure.map(x=>summary(x,"基础设施")).join("")+catalog.items.map(item=>{
         const opts={ready:["enable","remove"],active:["maintain","disable"],maintenance:["enable","disable"],disabled:["enable","remove"]}[item.phase];
         const t=item.toolkit, phase=t?.phase;
@@ -1408,10 +1520,18 @@ $("#node-cards").onclick=e=>{
     if(writing || !catalog || ((blocked||catalog.busy)&&data.op!=="detach"))return;
     writing=true;form.inert=bmc.inert=list.inert=true;
     conceal();
-    $("#module-config").hidden=true;
-    $("#module-config").textContent="";
-    notice("正在提交…");
+    const round=generation;
+    const reading=data.op==="credentials";
     try{
+      if(reading){
+        const row=Array.from(list.children).find(el=>el.dataset.instanceRow===data.instance);
+        if(!row || row.hidden)return;
+        const item=catalog.items.find(x=>x.instance===data.instance);
+        $("#manual-title").textContent=item.title+" · 手动接入配置";
+        row.append(manual);
+        manualStatus.textContent="正在读取配置…";
+        manual.hidden=false;
+      }else notice("正在提交…");
       const payload={...data,revision:catalog.revision};
       if(data.op==="scope"){
         const {impact:i,ticket}=await request("modules",{...payload,preview:true});
@@ -1432,16 +1552,15 @@ $("#node-cards").onclick=e=>{
         }
         return;
       }
-      if(data.op==="credentials"){
-        if(!dialog.open)return;
-        if(result.ip && result.secret){
-          showRadius(result,data.instance);
-          notice("仅在对应 BMC 上填写共享密钥");
-          return;
+      if(reading){
+        if(!dialog.open || round!==generation)return;
+        manualStatus.textContent="";
+        if(result.ip && result.secret)showRadius(result,catalog.items.find(x=>x.instance===data.instance));
+        else{
+          config.textContent=JSON.stringify(result,null,2);
+          config.hidden=false;
         }
-        $("#module-config").textContent=JSON.stringify(result,null,2);
-        $("#module-config").hidden=false;
-        notice("仅在目标服务器保存此配置");
+        secretTimer=setTimeout(conceal,120000);
         return;
       }
       if(data.op==="register"){
@@ -1453,20 +1572,28 @@ $("#node-cards").onclick=e=>{
       }
       submitted(result);monitor();
       timer=setTimeout(render,350);
-    }catch(e){notice(e.message)}
-    finally{writing=false;form.inert=bmc.inert=list.inert=false}
+    }catch(e){
+      if(!reading)notice(e.message);
+      else if(dialog.open && round===generation)manualStatus.textContent=e.message;
+    }finally{
+      writing=false;form.inert=bmc.inert=list.inert=false;
+      if(!manual.hidden)$("#manual-close").focus({preventScroll:true});
+      if(dialog.open&&!catalog)render();
+    }
   }
   list.onclick=async e=>{
     const btn=e.target.closest("[data-act]");if(!btn)return;
     const {instance,act:op}=btn.dataset;
     const item=catalog.items.find(x=>x.instance===instance);
     if(op==="scope"){
+      conceal();
       const editor=document.createElement("form");
       editor.innerHTML='<strong>'+esc(item.title)+' · 管理范围</strong>'+sourceFields(item)+
         '<div class="bar"><button>预览变更</button><button type="reset">取消</button></div>';
       list.querySelector("form")?.remove();
       btn.closest("section").append(editor);
-      editor.onreset=()=>editor.remove();
+      editor.scrollIntoView({block:"nearest"});
+      editor.onreset=()=>{editor.remove();btn.focus()};
       editor.onsubmit=event=>{event.preventDefault();write({op,instance,...selection(editor)})};
     }else if(op==="rekey"){
       const msg=item.radiusIp?"请将新共享密钥手工填入设备，验证后再启用。":item.receiver&&item.phase!=="ready"?"将分发到已登记的实例，重建对应 Web 容器并验证接收端。":"请在接入配置中重新取用新密钥。";
@@ -1509,7 +1636,7 @@ $("#node-cards").onclick=e=>{
     $("#module-list-query").value="";
     $("#registered-instance").replaceChildren();
     selectPanel($("#module-app"));
-    dialog.showModal();fields();render();
+    dialog.showModal();dialog.querySelector(".dialog-body").scrollTop=0;fields();render();
   };
   $("#module-close").onclick=()=>dialog.close();
   dialog.onclose=()=>{
@@ -1520,8 +1647,7 @@ $("#node-cards").onclick=e=>{
     pendingDevice=null;
     conceal();
     clearTimeout(timer);
-    $("#module-config").textContent="";
-    $("#module-config").hidden=true;
+
   };
 })();
 
@@ -1530,18 +1656,19 @@ $("#node-cards").onclick=e=>{
   const dialog = document.createElement("dialog");
   dialog.id = "cert-dialog";
   dialog.setAttribute("aria-label","证书管理");
-  dialog.innerHTML = `<div class="bar"><h2>内部证书与服务凭据</h2><button data-refresh>刷新</button><button data-close>关闭</button></div>
-    <div role="status"></div><details id="cert-receipts"><summary>验证与分发回执</summary><div></div></details><section></section><details><summary>操作记录</summary><div></div></details>`;
+  dialog.innerHTML = `<div class="dialog-head"><h2>内部证书与服务凭据</h2><div><button data-refresh>刷新</button><button data-close>关闭</button></div></div><div class="dialog-body">
+    <div role="status"></div><details id="cert-receipts"><summary>验证与分发回执</summary><div></div></details><section></section><details><summary>操作记录</summary><div></div></details></div>`;
   document.body.append(dialog);
   const list=dialog.querySelector("section"), info=dialog.querySelector('[role="status"]');
   const stage={queued:"已提交",running:"正在签发",distributing:"正在分发",verifying:"正在验证",recovering:"正在回滚",done:"已完成",rolled_back:"已回滚",blocked:"等待恢复",failed:"未执行"};
   const actions={rotate:"轮换","view-cert":"查看证书","view-key":"查看私钥","download-key":"下载私钥","download-cert":"下载证书"};
   let timer, items=[], busy=false, generation=0;
   const api = body => request("certificates",body);
-  const date = s => new Date(s).toLocaleDateString("zh-CN");
+  const date = s => new Date(s).toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai" });
   const box=document.createElement("dialog");
   box.id="cert-preview";
-  box.innerHTML='<h3></h3><pre></pre><button>关闭</button>';
+  box.setAttribute("aria-labelledby","preview-label");
+  box.innerHTML='<div class="dialog-head"><h3 id="preview-label"></h3><button>关闭</button></div><div class="dialog-body"><pre></pre></div>';
   document.body.append(box);
   box.querySelector("button").onclick=()=>box.close();
   box.onclose=()=>box.querySelector("pre").textContent="";
@@ -1557,7 +1684,7 @@ $("#node-cards").onclick=e=>{
       const latest=data.events.find(e=>e.action==="rotate");
       info.textContent=latest ? "最近轮换 · "+targetLabel(latest.target)+" · "+stage[latest.phase] : "";
       $("#cert-receipts div").innerHTML=[
-        ...(data.overlap||[]).map(x=>`<p>${esc(x.slug)} · 旧公钥保留至 ${esc(new Date(x.until_at).toLocaleString())}</p>`),
+        ...(data.overlap||[]).map(x=>`<p>${esc(x.slug)} · 旧公钥保留至 ${esc(new Date(x.until_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }))}</p>`),
         ...(data.checks||[]).map(x=>`<p>${esc(x.target)} · ${esc(({probe:"异机预检",stage:"双根信任",commit:"新根确认",restore:"旧根恢复"})[x.check_name]||x.check_name)} · ${esc(x.detail)}</p>`)
       ].join("")||"暂无回执";
       list.innerHTML=items.map((c,k)=>{
@@ -1575,7 +1702,7 @@ $("#node-cards").onclick=e=>{
     }catch(e){info.textContent=e.message;if(busy&&dialog.open)timer=setTimeout(load,3500)}
   }
   $("#cert-open").onclick=()=>{
-    if (!dialog.open)dialog.showModal();
+    if (!dialog.open){dialog.showModal();dialog.querySelector(".dialog-body").scrollTop=0;}
     info.textContent="正在读取证书…";load();
   };
   dialog.onclose=()=>{clearTimeout(timer);generation++;items=[];list.replaceChildren();if(location.hash==="#certificates")history.replaceState(null,"",location.pathname)};
@@ -1596,7 +1723,7 @@ $("#node-cards").onclick=e=>{
       busy=true;
       list.querySelectorAll("button").forEach(v=>v.disabled=true);
     }
-    if(part==="key"&&!confirm("确认"+actions[b.dataset.action]+"？本次操作将记录在审计日志中。"))return;
+    if(part==="key"&&!confirm("确认"+b.textContent+"「"+c.label+"」？本次操作将记录在审计日志中。"))return;
     b.disabled=true;
     try{
       const r=await api({op,part,id:c.id,fp:c.fp});
@@ -1608,10 +1735,42 @@ $("#node-cards").onclick=e=>{
         a.download=c.id+(part==="key"?".key":".crt");a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),1000);
       }else{
-        box.querySelector("h3").textContent=c.label+" · "+actions[b.dataset.action];
-        box.querySelector("pre").textContent=r.pem;box.showModal();
+        box.querySelector("h3").textContent=c.label+" · "+b.textContent;
+        box.querySelector("pre").textContent=r.pem;box.showModal();box.querySelector(".dialog-body").scrollTop=0;
       }
     }catch(e){if(op==="rotate")await load();info.textContent=e.message}
     finally{b.disabled=false}
   };
 })();
+
+// A tab may have missed single sign-out while hidden or in the back/forward cache.
+function watchCubeSession(check) {
+  let timer, generation = 0;
+  function schedule(event) {
+    if (event.type === "pageshow" && !event.persisted) return;
+    clearTimeout(timer);
+    const current = ++generation;
+    if (document.hidden) return;
+    timer = setTimeout(async () => {
+      try {
+        const expired = await check();
+        if (expired && current === generation && !document.hidden) location.reload();
+      } catch {
+        // A network failure is not proof of logout. Retry on the next activation.
+      }
+    }, 100);
+  }
+  window.addEventListener("focus", schedule);
+  window.addEventListener("pageshow", schedule);
+  document.addEventListener("visibilitychange", schedule);
+}
+watchCubeSession(async () => {
+  const response = await fetch("/cube-sessions/api/session-check", {
+    method: "POST", cache: "no-store", redirect: "manual",
+    headers: {"X-Cube-Request": "console", "Content-Type": "application/json"},
+    body: "{}",
+  });
+  window.cubeClockResponse?.(response);
+  if (response.status === 401) return true;
+  return response.ok && state?.actorId && (await response.json()).actorId !== state.actorId;
+});

@@ -18,7 +18,7 @@
     </div>
     <div class="themes" role="group" aria-label="外观"></div>
     <details class="user-menu">
-      <summary aria-label="账户菜单" data-icon="user"></summary>
+      <summary aria-label="账户菜单" data-icon="user"><canvas class="portrait" width="112" height="112" hidden aria-hidden="true"></canvas></summary>
       <div>
         <a href="/if/user/settings">Cube ID 账号设置</a
         ><a href="/if/flow/default-invalidation-flow/">退出当前登录</a>
@@ -33,6 +33,10 @@
   <div id="workspace" hidden>
     <aside id="personal-nav" aria-label="个人中心"></aside>
     <div class="personal-content">
+      <div class="hero">
+        <div><h1 id="page-title">我的应用</h1><p id="app-count"></p></div>
+      </div>
+      <div class="personal-scroll" aria-labelledby="page-title">
       <div id="mine" hidden></div>
       <template id="pattern"
         ><svg
@@ -79,17 +83,20 @@
       ></template>
       <div id="web-sessions" hidden></div>
       <div id="profile" hidden></div>
+      </div>
     </div>
   </div>
-  <dialog id="notes">
-    <div class="bar"><h2>用户备注</h2><button id="note-close">关闭</button></div>
+  <dialog id="notes" aria-label="用户备注">
+    <div class="dialog-head"><h2>用户备注</h2><button id="note-close">关闭</button></div>
+    <div class="dialog-body">
     <label>账号<select id="note-user"></select></label>
     <label>备注<input id="note-value" maxlength="256" autocomplete="off"></label>
     <div class="bar"><small id="note-status" role="status"></small><button id="note-save">保存备注</button></div>
+    </div>
   </dialog>
-  <dialog id="module-dialog">
-    <div class="bar"><h2>应用管理</h2><button id="module-close" type="button">关闭</button></div>
-    <p>IAM · 统一认证 · 管理节点</p>
+  <dialog id="module-dialog" aria-label="应用管理">
+    <div class="dialog-head"><h2>应用管理</h2><button id="module-close" type="button">关闭</button></div>
+    <div class="dialog-body">
     <div class="module-buttons" role="group" aria-label="接入类型">
       <button id="module-app" type="button" aria-controls="module-add" aria-pressed="true">应用登记</button>
       <button id="module-compute" type="button" aria-controls="node-panel" aria-pressed="false">计算节点接入</button>
@@ -103,7 +110,7 @@
         <label>内网入口<input name="origin" type="text" required placeholder="https://app.example.edu"></label>
         <label>外网入口（选填）<input name="publicOrigin" type="text" placeholder="https://app.example.org"></label>
         <label data-for="oidc">登录回调<input name="redirect" type="url" required></label>
-        <label data-for="ai usage overleaf">策略接收地址<input name="receiver" type="url" placeholder="默认使用应用入口下的 /cube-module/snapshot"></label>
+        <label data-for="ai usage overleaf">策略接收地址<input name="receiver" type="url" placeholder="默认 /cube-module/snapshot"></label>
         <div data-for="usage">管理范围<div id="module-sources"></div></div>
         <button type="submit" disabled>登记应用</button>
       </form>
@@ -115,15 +122,20 @@
         <button type="submit" disabled>生成 RADIUS 配置</button>
       </form>
       <p role="status" id="module-notice"></p>
-      <section id="radius-config" hidden>
-        <div class="bar"><strong id="radius-device"></strong><button type="button" id="radius-close">收起</button></div>
-        <dl id="radius-fields"></dl>
-        <div class="bar"><label>共享密钥<input readonly type="password" autocomplete="off" id="radius-secret"></label>
-          <button type="button" id="radius-show">显示</button><button type="button" id="radius-copy">复制密钥</button></div>
-        <p>在设备的 RADIUS 认证页保存以上配置，保留本地应急账号。撤权后新登录会被拒绝，已建立的会话需在设备端结束。</p>
-        <button type="button" id="radius-enable">已在设备保存，启用 BMC</button>
-      </section>
-      <div id="registered-instance" role="status"></div><pre id="module-config" hidden></pre><label class="uuid-filter">查找服务<input id="module-list-query" type="search" placeholder="输入完整 UUID" spellcheck="false"></label>
+      <div id="manual-config" hidden>
+        <div class="bar"><strong id="manual-title"></strong><button type="button" id="manual-close">收起</button></div>
+        <p id="manual-status" role="status"></p>
+        <pre id="module-config" hidden></pre>
+        <div id="radius-config" hidden>
+          <strong id="radius-device"></strong>
+          <dl id="radius-fields"></dl>
+          <div class="bar"><label>共享密钥<input readonly type="password" autocomplete="off" id="radius-secret"></label>
+            <button type="button" id="radius-show">显示</button><button type="button" id="radius-copy">复制密钥</button></div>
+          <p>在设备的 RADIUS 认证页保存以上配置，保留本地应急账号。撤权后新登录会被拒绝，已建立的会话需在设备端结束。</p>
+          <button type="button" id="radius-enable">已在设备保存，启用 BMC</button>
+        </div>
+      </div>
+      <div id="registered-instance" role="status"></div><label class="uuid-filter">查找服务<input id="module-list-query" type="search" placeholder="输入完整 UUID" spellcheck="false"></label>
       <p id="module-list-empty" hidden>未找到匹配的服务</p><div id="module-list"></div>
     </div>
     <div id="node-panel" hidden>
@@ -143,21 +155,43 @@
       <p role="status" id="node-error"></p><label class="uuid-filter">查找节点<input id="node-cards-query" type="search" placeholder="输入完整 UUID" spellcheck="false"></label>
       <p id="node-cards-empty" hidden>未找到匹配的节点</p><div id="node-cards"></div><details><summary>接入记录</summary><div id="node-events"></div></details>
     </div>
+    </div>
   </dialog>
-  <dialog id="bindings"></dialog>
+  <dialog id="bindings" aria-label="身份关联"></dialog>
   <main hidden>
     <div class="bar">
-      <h1>角色与策略</h1>
-      <small id="rev"></small><button id="cert-open" hidden>证书管理</button><button id="module-open" hidden>应用管理</button><button id="owner-email" hidden>修改初始账号邮箱</button><button id="owner-active" hidden></button><button id="my-note" hidden>我的备注</button><button id="directory-export">导出用户表</button><button id="bindings-open" hidden>身份关联</button><button id="reload">重新载入</button>
+      <h1>授权管理</h1>
+      <small id="rev"></small>
+      <button id="toggle-admin-actions" aria-expanded="false" aria-controls="admin-actions">管理工具</button>
+      <div class="admin-actions" id="admin-actions"><button id="cert-open" hidden>证书管理</button><button id="module-open" hidden>应用管理</button><button id="owner-email" hidden>修改初始账号邮箱</button><button id="owner-active" hidden></button><button id="my-note" hidden>修改备注</button><button id="directory-export">导出用户表</button><button id="bindings-open" hidden>身份关联</button><button id="reload">重新载入</button></div>
     </div>
-    <details id="delivery">
-      <summary><strong id="delivery-version">同步状态</strong>
+    <div class="delivery-panel">
+      <div id="delivery">
+        <strong id="delivery-version"></strong>
         <span id="steps" aria-live="polite"></span>
         <span id="delivery-note"></span>
-      </summary>
-      <div id="receipts"></div>
-      <div id="operations"></div>
-    </details>
+        <div class="delivery-actions">
+          <button type="button" id="delivery-toggle" aria-controls="receipts" aria-expanded="false">当前同步状态</button>
+          <button type="button" id="history-open" aria-haspopup="dialog" hidden>历史回执</button>
+        </div>
+      </div>
+      <div id="receipts" hidden></div>
+    </div>
+    <dialog id="history-dialog" aria-labelledby="history-title">
+      <div class="dialog-head"><h2 id="history-title">历史回执</h2>
+        <button type="button" autofocus>关闭</button>
+      </div>
+      <div class="dialog-body" tabindex="0"><div id="operations"></div></div>
+      <div class="history-controls">
+        <label>每页<select id="history-size">
+          <option value="20">20 条</option><option value="50">50 条</option>
+          <option value="100">100 条</option><option value="all">全部</option>
+        </select></label>
+        <span id="history-count" role="status"></span>
+        <div><button type="button" id="history-prev">上一页</button>
+          <button type="button" id="history-next">下一页</button></div>
+      </div>
+    </dialog>
     <div class="layout">
       <aside>
         <nav></nav>
@@ -169,13 +203,14 @@
       <section id="edit-panel">
         <div class="identity">
           <div id="subject-title"></div>
-          <button id="note-edit" hidden>编辑备注</button><div id="account-actions"></div>
+          <div class="identity-actions"><button id="note-edit" hidden>编辑备注</button><div id="account-actions"></div></div>
         </div>
         <div id="tools"></div>
         <div id="editor"></div>
         <div id="key-admin"></div>
         <div id="session-admin"></div>
         <footer>
+          <strong id="save-context"></strong>
           <span id="hint" aria-live="polite"></span
           ><button id="remove" hidden>删除角色</button
           ><button id="reset">还原</button
@@ -193,16 +228,22 @@
     </div>
   </main>
   <div class="site-foot" role="contentinfo">
-    <span data-icon="cube">ADM Cube</span><span>Cube ID · 身份与访问管理</span>
+    <span data-icon="cube">ADM Cube</span><div class="foot-meta">
+      <time class="server-clock">服务器 —</time>
+      <time class="local-clock">本地 —</time>
+      <span class="foot-note"><!--site-footer--></span>
+    </div>
   </div>
   <dialog id="account-dialog" aria-labelledby="account-title">
-    <form method="dialog" id="account-form">
+    <div class="dialog-head">
       <h2 id="account-title"></h2>
+      <button id="account-cancel" type="button">取消</button>
+    </div>
+    <form method="dialog" id="account-form" class="dialog-body">
       <p id="account-help"></p>
       <div id="account-fields"></div>
       <p id="account-error" role="alert"></p>
       <div class="dialog-actions">
-        <button id="account-cancel" type="button">取消</button>
         <button id="account-submit" type="submit"></button>
       </div>
     </form>

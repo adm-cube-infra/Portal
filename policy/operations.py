@@ -67,6 +67,31 @@ def records(pending=False):
     )
     with storage.connect(named=True) as db:
         results = list(db.execute(query))
+    return _summaries(results)
+
+
+def history(page=1, size=20, before=None):
+    if (type(page) is not int or page < 1 or
+            (size != "all" and (type(size) is not int or size not in (20, 50, 100))) or
+            (before is not None and (type(before) is not int or not 0 <= before < 2**63))):
+        raise ValueError("无效的历史回执分页参数")
+    with storage.connect(named=True) as db:
+        # Keep newly submitted operations out of an open paging sequence.
+        if before is None:
+            before = db.execute("SELECT coalesce(max(seq),0) AS cutoff FROM operations").fetchone()["cutoff"]
+        total = db.execute("SELECT count(*) AS n FROM operations WHERE seq<=%s", (before,)).fetchone()["n"]
+        limit = None if size == "all" else size
+        pages = 1 if limit is None else max(1, (total + limit - 1) // limit)
+        page = min(page, pages)
+        rows = list(db.execute(
+            "SELECT operations.*,confirmed,receipts FROM operations LEFT JOIN applied ON operation=id "
+            "WHERE seq<=%s ORDER BY updated DESC,seq DESC LIMIT %s OFFSET %s",
+            (before, limit, (page - 1) * (limit or 0)),
+        ))
+    return dict(history=_summaries(rows), page=page, pages=pages, total=total, before=before)
+
+
+def _summaries(results):
     for record in results:
         record.pop("seq")
         rows = json.loads(record.pop("receipts") or "[]")

@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -269,7 +270,7 @@ def notices(rows, now):
                 )
                 instance = ("台账实例 " + row["instance"] + "\n") if row.get("instance") else ""
                 msg.set_content(
-                    f"{instance}{row['label']} {label}。\n到期时间 {end:%Y-%m-%d %H:%M UTC}\n签发者 {row['issuer']}\n证书管理 {url}"
+                    f"{instance}{row['label']} {label}。\n到期时间 {end.astimezone(ZoneInfo('Asia/Shanghai')):%Y-%m-%d %H:%M CST}\n签发者 {row['issuer']}\n证书管理 {url}"
                 )
                 fingerprint = row["fp"]
                 if row.get("instance"):

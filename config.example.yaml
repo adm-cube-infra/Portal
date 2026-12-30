@@ -1,3 +1,5 @@
+# 右下角的自定义文字，留空只显示时钟。
+footer_text: ""
 # 独立实例 UUID，留空由首次安装分配。恢复时使用原库与安装密钥。
 instances:
   management: ""

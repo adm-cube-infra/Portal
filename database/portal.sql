@@ -7,3 +7,6 @@ CREATE TABLE IF NOT EXISTS portal_sessions (
  expires timestamptz NOT NULL
 );
 GRANT SELECT,INSERT,DELETE ON portal_flows,portal_sessions TO "cube-policy";
+ALTER TABLE origins ADD COLUMN IF NOT EXISTS login_app text,
+                    ADD COLUMN IF NOT EXISTS os_version text,
+                    ADD COLUMN IF NOT EXISTS browser_version text;

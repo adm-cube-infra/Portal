@@ -53,7 +53,6 @@ def change(data, actor, people, config, allowed, commit):
             "name",
             "password",
             "email",
-            "code",
         }:
             raise ValueError("创建字段无效")
         username = data["username"]
@@ -102,11 +101,9 @@ def change(data, actor, people, config, allowed, commit):
             payload["password"] = password
         payload.update(uuid=data["id"], username=username, active=person["is_active"])
     if op in {"email", "create"}:
-        address = mailbox_verify.address(data["email"])
-        target = "new:" + username if op == "create" else data["id"]
-        mailbox_verify.consume(actor["uuid"], target, address, data["code"])
-        payload["email"] = address
+        payload["email"] = mailbox_verify.address(data["email"])
         if op == "email":
+            mailbox_verify.consume(actor["uuid"], data["id"], payload["email"], data["code"])
             payload["previous"] = person["email"]
     ident = ops.begin(op, actor["username"], username, config["revision"] + 1)
     if op == "email" and os.environ.get("CUBE_ACCESS_SYNC") == "1":
@@ -115,7 +112,7 @@ def change(data, actor, people, config, allowed, commit):
                 "INSERT INTO access_cleanup(operation,subject,previous) VALUES(%s,%s,%s)",
                 (
                     ident,
-                    target,
+                    data["id"],
                     "akadmin@example.test"
                     if e.pinned(person) and person["email"] == "root@example.com"
                     else person["email"],
