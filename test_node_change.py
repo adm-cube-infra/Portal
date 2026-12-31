@@ -243,8 +243,8 @@ class Rotation(unittest.TestCase):
 
 class Hostname(unittest.TestCase):
     def setUp(self):
-        self.app = dict(id="c1", host="192.0.2.8", watch="1", dns="server1", instance="node-1")
-        self.host = "server1-test.internal.example.org"
+        self.app = dict(id="c1", host="192.0.2.8", watch="1", dns="c1", internalDns="rack-a.internal.example.org", instance="node-1")
+        self.host = self.app["internalDns"]
         self.key = "ssh-ed25519 " + "A" * 68
         self.row = dict(id="c1", app=self.app, phase="active", public_keys={"host": self.key})
         spec = importlib.util.spec_from_file_location("provision", HERE / "policy/provision.py")

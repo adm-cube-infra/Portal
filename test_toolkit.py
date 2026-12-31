@@ -148,7 +148,9 @@ class Admissions(unittest.TestCase):
         self.assertEqual(config["kind"], "ai")
         self.assertNotIn(config["token"], json.dumps(self.manage("list")))
         self.assertRaises(ValueError, self.manage, "toolkit", second)
-        self.assertRaises(ValueError, self.enroll.admin, dict(op="register"), "root", {})
+        with self.assertRaisesRegex(ValueError, "正在接入"):
+            self.enroll.admin(dict(op="register", title="Rack A", internalDns="rack-a.example.org",
+                                   resolvedIp="192.0.2.14"), "root", {})
         with storage.connect() as db:
             db.execute("UPDATE toolkit_admission SET expiry=now()")
         self.assertRaises(PermissionError, self.post, first, "claim", token=config["token"])

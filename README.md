@@ -86,3 +86,18 @@ Portal 和 SSO 部署在管理节点上。初始化目录只包含管理节点�
 ### 内部证书管理
 
 超级管理员可在授权管理中查看、下载和轮换内部证书及密钥。门户按证书指纹和接收人记录六个固定到期提醒节点。异机 Usage 可按实例管理 MySQL CA、服务端与客户端证书，三张成组轮换，使用真实 TLS 查询验证结果。安装及校验步骤见 [Deploy.md](Deploy.md#内部证书验收)。
+
+### 运行完整回归测试
+
+在独立源码目录中使用 Python 3.11 以上版本、Node.js、OpenSSH 客户端及 PostgreSQL 18 的服务端和客户端程序。以下命令只在临时目录中启动 PostgreSQL。若 `pg_config` 不在 PATH，可用 `PGBIN` 指定包含 `initdb`、`pg_ctl`、`psql` 的目录。
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install 'psycopg[binary]' PyYAML cryptography bcrypt requests
+./test-postgres.sh
+```
+
+脚本通过私有 Unix 套接字连接临时数据库，创建测试用的无登录权限角色，退出时停止并清理临时实例。推荐普通用户执行。以 root 运行时脚本通过 `runuser` 用 nobody 启动数据库。直接运行 `python3 -m unittest discover` 且未配置 `CUBE_TEST_PG` 时，涉及重新接入、实例注册和并发接入的数据库测试会跳过。
+
+计算节点登记使用完整内网域名 `internalDns`。门户预览得到的 `resolvedIp` 用于提交时复核，管理机仍会重新解析。测试中的裸 IP 请求只用于验证拒绝行为。

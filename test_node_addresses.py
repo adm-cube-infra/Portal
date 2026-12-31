@@ -32,7 +32,7 @@ class Addresses(unittest.TestCase):
         for i in (1, 2):
             name, ip = f"c{i}", f"192.0.2.{i+10}"
             key = "ssh-ed25519 " + str(i)*68
-            app = dict(id=name, instance="node-"+name, host=ip, watch=str(i), dns=f"server{i}", gid=1000+i)
+            app = dict(id=name, instance="node-"+name, host=ip, watch=str(i), dns=name, internalDns=f"rack-{i}.example.org", gid=1000+i)
             self.rows.append(dict(id=name, app=app, ip=ip, phase="active",
                                   public_keys=dict(host=key, watch=key), collected=False))
             files = self.files[name] = {k: self.lab / (name+k) for k in
@@ -40,8 +40,8 @@ class Addresses(unittest.TestCase):
             files["watch"].write_text(f'from="{ip}",restrict,command="relay" {key}\n')
             files["watch"].chmod(0o600)
         self.catalog.write_text(json.dumps([row["app"] for row in self.rows]))
-        self.hosts.write_text("192.0.2.11 server1.example.org alias1 # keep\n"
-                              "192.0.2.12 server2.example.org # Cube enrollment c2\n")
+        self.hosts.write_text("192.0.2.11 rack-1.example.org alias1 # keep\n"
+                              "192.0.2.12 rack-2.example.org # Cube enrollment c2\n")
         self.known.write_text("other untouched\n[192.0.2.11]:2222 old\n")
         self.db = Mock()
         self.db.execute.side_effect = self.execute
@@ -94,7 +94,7 @@ class Addresses(unittest.TestCase):
         self.assertIn('from="192.0.2.14",restrict,port-forwarding,command="live"',
                       self.files["c1"]["stream"].read_text())
         self.assertNotIn("192.0.2.14", self.hosts.read_text())
-        self.assertIn("[server1.example.org]:2222", self.known.read_text())
+        self.assertIn("[rack-1.example.org]:2222", self.known.read_text())
         self.assertNotIn("192.0.2.11", self.known.read_text())
         self.assertIn("other untouched", self.known.read_text())
         self.assertEqual(self.ops[1][1], ("192.0.2.14", "192.0.2.14", "c1"))
@@ -114,7 +114,7 @@ class Addresses(unittest.TestCase):
         self.assertEqual(result, {"c1": "192.0.2.11", "c2": "192.0.2.12"})
         self.assertEqual(addr.probe.call_count, 2)
         self.assertIn("192.0.2.11 " + self.rows[1]["public_keys"]["host"], self.known.read_text())
-        self.assertIn("192.0.2.12 server2.example.org", self.hosts.read_text())
+        self.assertIn("192.0.2.12 rack-2.example.org", self.hosts.read_text())
         self.assertFalse(self.manifest.exists())
 
     def test_reject_conflicts_and_unfinished_changes(self):
@@ -217,7 +217,7 @@ class EnrollmentDNS(unittest.TestCase):
         self.engine = SimpleNamespace(BY_ID={"m": {}}, APPS=[], GIDS={}, NODES={"m": "192.0.2.1"},
                                       TRANSPORT="dns", compute_dns=lambda a: a.get("internalDns") or a["dns"] + ".example.org")
         self.enroll.engine = self.engine
-        self.rows = [dict(id="c1", dns="server1", phase="active", join_origin=None, host_key=None)]
+        self.rows = [dict(id="c1", dns="c1", internalDns="rack-1.example.org", phase="active", join_origin=None, host_key=None)]
         self.db = Mock()
         self.db.execute.side_effect = self.query
         self.enroll.storage = SimpleNamespace(connect=lambda **kw: self.connect())
@@ -239,13 +239,17 @@ class EnrollmentDNS(unittest.TestCase):
         yield self.db
 
     def request(self, op):
-        return self.enroll.admin(dict(op=op, title="Compute", internalDns="gpu-A.example.org", externalDns="rack.external.example.org", resolvedIp="192.0.2.14"), "admin", {})
+        data = dict(op=op)
+        if op == "register":
+            data.update(title="Compute", internalDns="gpu-A.example.org",
+                        externalDns="rack.external.example.org", resolvedIp="192.0.2.14")
+        return self.enroll.admin(data, "admin", {})
 
     def test_registration_uses_custom_name_independent_of_slot(self):
         self.engine.BY_ID["c2"] = {}
         self.engine.GIDS["reserved"] = 32150
         result = self.request("list")
-        self.assertEqual(result["items"][0]["internalDns"], "server1.example.org")
+        self.assertEqual(result["items"][0]["internalDns"], "rack-1.example.org")
         self.assertNotIn("nextDns", result)
         self.lookup.return_value = [(None, None, None, None, ("192.0.2.14", 0))]*2
         self.assertEqual(self.request("register")["id"], "c4")

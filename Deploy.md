@@ -741,7 +741,7 @@ web_trust:
 生产环境保持 management、id、portal、各站点和计算节点 的内网名称不变。所有 DNS 记录各自只返回一个 IPv4。域名和业务实例不换，保留原认证签发者、登录回调和 SSH 主机密钥。第 3 节已安装管理机的地址检查服务，计算节点随接入包安装。运行配置为 /etc/cube-addresses.yaml，默认只有 management 字段，值为完整管理域名。管理机从登记清单读取每台计算节点的名称。
 
 1. 预留维护窗口，确认没有正在进行的接入或轮换，保留本地应急入口。切换前降低 DNS TTL。已有 IP 直连或旧版自动写入的 hosts 会遮蔽解析，请检查 /etc/hosts 中的旧记录及 Cube enrollment 标记。开发环境可逐台编辑 hosts 来模拟 DNS。
-2. 同机换地址时修改网卡 IP，并同步更新指向该机器的所有内网 A 记录。更新管理机时包括管理名、ID、门户和同机业务名。更新计算节点时按接入页展示的 serverN 全名操作，地址须在原接入网段内。确认各端解析到新地址。服务不修改网卡、DNS 或 hosts。
+2. 同机换地址时修改网卡 IP，并同步更新指向该机器的所有内网 A 记录。更新管理机时包括管理名、ID、门户和同机业务名。更新计算节点时按接入页登记的完整内网域名操作，地址须在原接入网段内。确认各端解析到新地址。服务不修改网卡、DNS 或 hosts。
 3. cube-addresses.timer 在开机后启动，每次结束约一分钟后重查。可用 `systemctl start cube-addresses.service` 立即触发。解析尚未更新时，旧配置继续保留，连接可能暂时中断。M 换地址时先让 M 加载新地址，再核对节点。计算节点换地址时，M 先用登记主机公钥验证，再更新来源限制和清单。地址不变时不会重启业务。
 4. 管理机自动更新参考布局中的监听、LDAP、内网 TLS、接入包和本机业务容器映射。会重新加载 Nginx、重建受影响的服务容器。管理机备份在 /var/lib/cube-addresses 下，计算节点在 /var/backups/cube-addresses 下，含敏感文件，仅限 root。查看 `journalctl -u cube-addresses -n 40`，核对 `nginx -t`、证书 SAN、LDAP、SSH、统一退出及采集时间。异常时恢复旧地址和解析，检查日志后再触发。
 5. 异机 Web 使用独立稳定域名。首次在业务主机执行 `bash edge/install-addresses web "$MGMT" "$M" "$ID" "$WEB_HOST" "$WEB_IP"`，后两个参数为该机完整内网域名与本机原 IPv4。业务机运行配置多一个 web 字段。M 的 web_trust.host 和 SSH 主机公钥条目都使用其域名。远端按实际地址维护管理端允许的来源及独立防火墙。独立 Web 和计算节点各自使用专用机器。

@@ -131,7 +131,12 @@ class Reenrollment(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.ip = "192.0.2.44"
-        self.data = dict(op="register", ip=self.ip, title="c")
+        self.dns = "gpu-a.example.edu"
+        self.data = dict(op="register", internalDns=self.dns, resolvedIp=self.ip, title="c")
+        self.lookup = self.enterContext(patch.object(
+            enroll.modules.socket, "getaddrinfo",
+            return_value=[(None, None, None, None, (self.ip, 0))],
+        ))
         self.uid = str(uuid4())
 
     def clear(self):
@@ -139,7 +144,25 @@ class Reenrollment(unittest.TestCase):
             db.execute("DROP SCHEMA "+self.schema+" CASCADE")
 
     def do(self, **changes):
-        return self.m.admin(dict(self.data, **changes),"operator",{})
+        payload = self.data | changes if changes.get("op", "register") == "register" else changes
+        return self.m.admin(payload, "operator", {})
+
+    def test_ip_only_registration_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "完整域名"):
+            self.m.admin(dict(op="register", title="c", ip=self.ip), "operator", {})
+        self.lookup.assert_not_called()
+
+    def test_dns_change_does_not_reserve_identity_or_issue_ticket(self):
+        self.lookup.return_value = [(None, None, None, None, ("192.0.2.45", 0))]
+        with self.assertRaisesRegex(ValueError, "解析已变化"):
+            self.do(instance=self.uid)
+        with self.open() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM enrolled").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM cube_instances").fetchone()[0], 0)
+        self.do(instance=self.uid, resolvedIp="192.0.2.45")
+        with self.open() as db:
+            row = db.execute("SELECT host(ip), app->>'internalDns', app->>'instance' FROM enrolled").fetchone()
+            self.assertEqual(row, ("192.0.2.45", self.dns, self.uid))
 
     def test_cancel_reregister_and_retired_credentials(self):
         first = self.do(instance=self.uid)

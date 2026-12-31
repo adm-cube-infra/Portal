@@ -162,7 +162,7 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("const SSH_PORT = 222;", (self.target / "policy/app.js").read_text())
         root = self.target / "policy"
         seed = dict(id="c1", host="198.51.100.1", watch="1", gid=32050,
-                    dns="server1", title="Compute 1", instance="186a9aae-c450-4d51-a1e2-c991f785d78e", registered=True)
+                    dns="c1", internalDns="accelerator-a.campus.example.net", title="Compute 1", instance="186a9aae-c450-4d51-a1e2-c991f785d78e", registered=True)
         (root / "registered.json").write_text(json.dumps([seed]))
         # Import the rendered catalog in isolation from other tests and intercept SSH.
         subprocess.run([sys.executable, "-B", "-c", """
@@ -173,10 +173,10 @@ import bridge
 with patch.object(bridge, "run") as run:
     bridge.adapter({"app": "c1"})
     argv, payload = run.call_args.args
-    assert argv[-4:] == ["-p", "222", "root@server1-blue.campus.example.net", "cube-links"]
+    assert argv[-4:] == ["-p", "222", "root@accelerator-a.campus.example.net", "cube-links"]
     assert "StrictHostKeyChecking=yes" in argv
     assert "UserKnownHostsFile=/etc/cube-links/known_hosts" in argv
-    assert bridge.catalog.compute_hosts() == ["server1-blue.campus.example.net"]
+    assert bridge.catalog.compute_hosts() == ["accelerator-a.campus.example.net"]
     bridge.catalog.COMPUTE["c1"]["retired"] = True
     assert bridge.catalog.compute_hosts() == []
 """], cwd=self.target, check=True)

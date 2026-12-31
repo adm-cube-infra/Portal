@@ -28,9 +28,8 @@ class Instances(unittest.TestCase):
         e._loaded = None
         e.load_instances({})
 
-    def change(self, op, **args):
-        ip = args.pop("ip", "192.0.2.50")
-        with patch.object(modules.socket, "getaddrinfo", return_value=[(None, None, None, None, (ip, 0))]):
+    def change(self, op, *, dns_ip="192.0.2.50", **args):
+        with patch.object(modules.socket, "getaddrinfo", return_value=[(None, None, None, None, (dns_ip, 0))]):
             self.cfg, row = modules.plan(
                 self.cfg, dict(op=op, revision=self.cfg["revision"], **args), e
             )
@@ -39,7 +38,7 @@ class Instances(unittest.TestCase):
 
     def new(self, kind, name):
         if kind == "bmc":
-            return self.change("register", title=name, origin=f"https://b{len(self.cfg.get('modules', []))}.example.edu", ip=f"192.0.2.{len(self.cfg.get('modules', [])) + 1}", kind=kind)
+            return self.change("register", title=name, origin=f"https://b{len(self.cfg.get('modules', []))}.example.edu", dns_ip=f"192.0.2.{len(self.cfg.get('modules', [])) + 1}", kind=kind)
         origin = "https://" + name + ".example.edu"
         return self.change(
             "register", title=name, origin=origin, kind=kind, redirect=origin + "/login"
@@ -67,10 +66,10 @@ class Instances(unittest.TestCase):
         external = "https://outside.example.org"
         for bad in (None, "https://192.0.2.50", "https://127.1", "https://0x7f.1", "https://[::1]", "http://host.example.edu"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                self.change("register", kind="bmc", ip="192.0.2.50", origin=bad)
+                self.change("register", kind="bmc", origin=bad)
         with self.assertRaises(ValueError):
-            self.change("register", kind="bmc", ip="192.0.2.50", origin=internal, publicOrigin="https://192.0.2.51")
-        old = self.change("register", kind="bmc", ip="192.0.2.50", origin=internal, publicOrigin=external)
+            self.change("register", kind="bmc", origin=internal, publicOrigin="https://192.0.2.51")
+        old = self.change("register", kind="bmc", origin=internal, publicOrigin=external)
         with self.assertRaises(ValueError):
             self.change("bmcOrigin", instance=old["instance"], origin=external)
         url = "https://new.example.edu:8443"
@@ -78,7 +77,7 @@ class Instances(unittest.TestCase):
         self.assertEqual(new, dict(old, origin=url, links={"打开应用": url}))
 
     def test_bmc_operator_and_admin(self):
-        a = self.change("register", kind="bmc", ip="192.0.2.50", origin="https://bmc.example.edu")
+        a = self.change("register", kind="bmc", origin="https://bmc.example.edu")
         key = a["id"]
         self.assertEqual(a["origin"], "https://bmc.example.edu")
         self.assertEqual(e.BY_ID[key]["fields"][key], "操作员")
@@ -101,7 +100,7 @@ class Instances(unittest.TestCase):
 
     def test_bmc_inheritance_and_isolation(self):
         from itertools import product
-        a, b = [self.change("register", kind="bmc", ip=f"192.0.2.{i}", origin=f"https://bmc{i}.example.edu",
+        a, b = [self.change("register", kind="bmc", dns_ip=f"192.0.2.{i}", origin=f"https://bmc{i}.example.edu",
                             publicOrigin=f"https://bmc{i}.example.org") for i in (1, 2)]
         for app in a, b:
             self.change("enable", instance=app["instance"])
@@ -129,15 +128,15 @@ class Instances(unittest.TestCase):
         for ip in ["", None, 1, "192.0.2.1/32","host","https://192.0.2.1","127.0.0.1",
                    "224.1.1.1","0.0.0.0","::1","169.254.1.1","192.0.2.256","10.0.0.01"]:
             with self.subTest(ip=ip),self.assertRaises(ValueError):
-                self.change("register",kind="bmc",origin="https://one.example.edu",ip=ip)
-        self.change("register",kind="bmc",origin="https://one.example.edu",ip="192.0.2.1")
+                self.change("register",kind="bmc",origin="https://one.example.edu",dns_ip=ip)
+        self.change("register",kind="bmc",origin="https://one.example.edu",dns_ip="192.0.2.1")
         with self.assertRaises(ValueError):
-            self.change("register",kind="bmc",origin="https://two.example.edu",ip="192.0.2.1",title="another")
+            self.change("register",kind="bmc",origin="https://two.example.edu",dns_ip="192.0.2.1",title="another")
 
     def test_bmc_external_per_device(self):
         devices = []
         for i in (1, 2):
-            app = self.change("register", kind="bmc", ip=f"192.0.2.{i}", origin=f"https://bmc{i}.example.edu",
+            app = self.change("register", kind="bmc", dns_ip=f"192.0.2.{i}", origin=f"https://bmc{i}.example.edu",
                               publicOrigin=f"https://bmc{i}.example.org")
             self.change("enable", instance=app["instance"])
             devices.append(app)
@@ -171,7 +170,7 @@ class Instances(unittest.TestCase):
         with patch.object(e, "OWNER", owner["uuid"]):
             expected = set()
             for i in (1, 2):
-                app = self.change("register", kind="bmc", ip=f"192.0.2.{i}", origin=f"https://bmc{i}.example.edu",
+                app = self.change("register", kind="bmc", dns_ip=f"192.0.2.{i}", origin=f"https://bmc{i}.example.edu",
                                   publicOrigin=f"https://bmc{i}.example.org")
                 self.change("enable", instance=app["instance"])
                 expected.update((app["group"], app["adminGroup"], app["externalGroup"]))
@@ -191,7 +190,7 @@ class Instances(unittest.TestCase):
             modules,"RADIUS_SITE",Path(d)/"site"
         ):
             (Path(d)/"modules").write_bytes(os.urandom(32).hex().encode())
-            a = self.change("register",kind="bmc",origin="https://two.example.edu",ip="192.0.2.2",publicOrigin="https://bmc.example.org")
+            a = self.change("register",kind="bmc",origin="https://two.example.edu",dns_ip="192.0.2.2",publicOrigin="https://bmc.example.org")
             self.assertEqual(a["externalMode"],"separate")
             with self.assertRaises(ValueError):
                 modules.credentials(a)
@@ -204,7 +203,7 @@ class Instances(unittest.TestCase):
             changed=self.change("rename",instance=a["instance"],title="new")
             self.assertEqual(modules.credentials(changed),c)
             self.change("remove",instance=a["instance"])
-            b=self.change("register",kind="bmc",origin="https://two.example.edu",ip="192.0.2.2")
+            b=self.change("register",kind="bmc",origin="https://two.example.edu",dns_ip="192.0.2.2")
             self.assertEqual(b["externalMode"],"off")
             self.assertNotEqual(c["secret"],modules.credentials(b)["secret"])
 
@@ -248,7 +247,7 @@ class Instances(unittest.TestCase):
     def test_usage_bindings_are_instance_and_source_specific(self):
         for i in (1, 2):
             e.BASE.append(dict(id=f"c{i}", host=f"198.51.100.{i}", watch=str(i),
-                               gid=32000+i*50, dns=f"server{i}", title=f"Compute {i}"))
+                               gid=32000+i*50, dns=f"c{i}", internalDns=f"gpu-{i}.example.edu", title=f"Compute {i}"))
         apps = []
         for name, sources in [("one", ["c1"]), ("two", ["c1", "c2"])]:
             a = self.new("usage", name)
